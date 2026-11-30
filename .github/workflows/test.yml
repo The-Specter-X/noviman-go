@@ -1,0 +1,39 @@
+name: Verify Go backend
+on:
+  push:
+    paths: ['.github/workflows/test.yml', 'cmd/**', 'go.sum']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-local
+          MARIADB_DATABASE: noviman_test
+          MARIADB_USER: noviman
+          MARIADB_PASSWORD: ci-local
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Resolve dependencies
+        run: |
+          go mod download all
+          cat go.sum
+          go mod verify
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - run: go test -race -count=1 ./...
+        env:
+          NOVIMAN_TEST_MARIADB_DSN: noviman:ci-local@tcp(127.0.0.1:3306)/noviman_test
+      - run: CGO_ENABLED=0 go build -trimpath ./cmd/noviman
