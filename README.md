@@ -50,8 +50,17 @@ export NOVIMAN_DSN='noviman:your-local-password@tcp(127.0.0.1:3306)/noviman'
 | `NOVIMAN_LISTEN` | HTTP listening address, default `127.0.0.1:8000`. |
 | `NOVIMAN_ORIGIN` | Absolute origin for email links, default `http://127.0.0.1:8000`. Set this when changing the public address or port. |
 | `NOVIMAN_ENV` | Defaults to `local`. Set `production` to require an HTTPS origin, use secure session cookies and disable demo fixtures. Terminate TLS at the reverse proxy. |
+| `NOVIMAN_TRUSTED_PROXIES` | Comma-separated proxy IP addresses or CIDR ranges for per-client rate limits. By default, the server uses the TCP peer address. |
 
 The server reads process environment variables. Keep the data directory outside the public document root. In the preview, verification and recovery messages are written to private files in `NOVIMAN_DATA/mail/`. Open the link in the latest message addressed to the account. External email delivery requires a mail transport.
+
+For Nginx connecting to Noviman on `127.0.0.1`, set `NOVIMAN_TRUSTED_PROXIES=127.0.0.1` in the Go service environment. Add this directive to the Nginx location that proxies to Noviman.
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+List only addresses reserved for your forwarding proxies. Noviman starts with its TCP peer and follows `X-Forwarded-For` from right to left while each hop is trusted. The first untrusted IP identifies the client. A missing or malformed hop leaves the last verified address in use. If a CDN sits in front of Nginx, include its documented proxy ranges only when it sets or appends the actual connecting client IP. Otherwise, requests through the same CDN edge share a limit.
 
 ## Existing website and Android installations
 
@@ -61,6 +70,7 @@ The Go backend follows the existing domain schema and versioned API. Novel, cano
 2. Copy the contents of Laravel’s `storage/app/public/` into `NOVIMAN_DATA/public/` and `storage/app/private/` into `NOVIMAN_DATA/private/`. Preserve relative paths.
 3. Point the Go server at the copy and run `./noviman migrate`. It adopts the domain tables and adds its own session, single-use email-link, and migration records. Keep the existing origin to preserve novel, chapter, translator, ticket and cover URLs.
 4. Sign in again on the web and Android with the existing username or email and password. Laravel bcrypt hashes are supported. Laravel cookies, Sanctum tokens, and old verification/reset links expire at cutover from the user’s perspective. Request fresh links from Go. Check representative accounts, entitlements, progress and media before switching traffic. Use a single active backend for writes at cutover.
+5. Migration preserves the password hashes of imported demo accounts. Before opening a migrated preview to public traffic, rotate the shared passwords or retire those logins. Include both reader and staff accounts.
 
 For an Android debug build configured for loopback, run `adb reverse tcp:8000 tcp:8000` on the USB-connected host. Android bearer tokens last 30 days. Logout revokes the device token, and password changes invalidate all of the account’s Go sessions.
 
