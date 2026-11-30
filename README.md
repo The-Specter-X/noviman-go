@@ -1,0 +1,96 @@
+# Noviman · نویمَن
+
+The Go backend for Noviman’s Persian reading website and Flutter Android reader. One executable serves the RTL website, `/api/v1`, and private comic media. The binary embeds the templates, Vazirmatn font, and 24 original covers. MariaDB is the primary database. SQLite provides the same application locally.
+
+## Local preview
+
+Install Go 1.27.4 or newer, then run the following commands.
+
+```sh
+git clone https://github.com/The-Specter-X/noviman-go.git
+cd noviman-go
+go build -trimpath -o noviman ./cmd/noviman
+./noviman seed-demo
+./noviman serve
+```
+
+Open **http://127.0.0.1:8000**. Each command applies pending migrations. Run `seed-demo` once on an empty local database. Subsequent starts only need `./noviman serve`. SQLite, uploaded images and private files live under `var/`. The server supports a static build with `CGO_ENABLED=0`.
+
+| Demo account | Walkthrough |
+| --- | --- |
+| `reader` | Open **شهر آخرین ستاره‌ها**. The first three chapters are free. This reader owns chapter 4 from ماه‌نویس and has 120 sample coins. Select another group on the same chapter to see the ownership boundary. |
+| `translator` | Open `/workspace` to edit a ماه‌نویس project, save a draft or schedule a translation in Tehran time. |
+| `admin` | Open `/admin` to create novels and groups, assign projects and moderate reports. Use `/tickets` to reply to readers. |
+
+All three local accounts use `Noviman-demo-2026!`. The demo seeder refuses populated databases and production mode.
+
+## MariaDB on Debian
+
+Install Debian’s `mariadb-server` package. Create an empty UTF-8 database and a local application user with database-scoped migration privileges. Substitute your local password in the example.
+
+```sql
+CREATE DATABASE noviman CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'noviman'@'127.0.0.1' IDENTIFIED BY 'your-local-password';
+GRANT ALL PRIVILEGES ON noviman.* TO 'noviman'@'127.0.0.1';
+```
+
+```sh
+export NOVIMAN_DB=mariadb
+export NOVIMAN_DSN='noviman:your-local-password@tcp(127.0.0.1:3306)/noviman'
+./noviman migrate
+./noviman seed-demo       # optional, empty local database only
+./noviman serve
+```
+
+| Environment variable | Purpose and default |
+| --- | --- |
+| `NOVIMAN_DB` | `sqlite` (default) or `mariadb` |
+| `NOVIMAN_DSN` | SQLite filename or MySQL driver DSN. The default SQLite filename is `NOVIMAN_DATA/noviman.sqlite`. |
+| `NOVIMAN_DATA` | Runtime storage root, default `var`. Contains `public/`, `private/`, and `mail/`. |
+| `NOVIMAN_LISTEN` | HTTP listening address, default `127.0.0.1:8000`. |
+| `NOVIMAN_ORIGIN` | Absolute origin for email links, default `http://127.0.0.1:8000`. Set this when changing the public address or port. |
+| `NOVIMAN_ENV` | Defaults to `local`. Set `production` to require an HTTPS origin, use secure session cookies and disable demo fixtures. Terminate TLS at the reverse proxy. |
+
+The server reads process environment variables. Keep the data directory outside the public document root. In the preview, verification and recovery messages are written to private files in `NOVIMAN_DATA/mail/`. Open the link in the latest message addressed to the account. External email delivery requires a mail transport.
+
+## Existing website and Android installations
+
+The Go backend follows the existing domain schema and versioned API. Novel, canonical chapter, translation, group, user and entitlement IDs retain their original meanings. [Website source](https://github.com/The-Specter-X/noviman/tree/b902ecd32c883a8a98310c504bcbd36c079f93ab) · [Android API contract](https://github.com/The-Specter-X/noviman-app/blob/ecda743df65f230a12176bc0672dd09b880751e5/server/API.md)
+
+1. Start with a copy of the existing Noviman database after applying its Laravel migrations, including the bundled mobile migration. Use the same database engine. Keep the original application and a backup available for rollback.
+2. Copy the contents of Laravel’s `storage/app/public/` into `NOVIMAN_DATA/public/` and `storage/app/private/` into `NOVIMAN_DATA/private/`. Preserve relative paths.
+3. Point the Go server at the copy and run `./noviman migrate`. It adopts the domain tables and adds its own session, single-use email-link, and migration records. Keep the existing origin to preserve novel, chapter, translator, ticket and cover URLs.
+4. Sign in again on the web and Android with the existing username or email and password. Laravel bcrypt hashes are supported. Laravel cookies, Sanctum tokens, and old verification/reset links expire at cutover from the user’s perspective. Request fresh links from Go. Check representative accounts, entitlements, progress and media before switching traffic. Use a single active backend for writes at cutover.
+
+For an Android debug build configured for loopback, run `adb reverse tcp:8000 tcp:8000` on the USB-connected host. Android bearer tokens last 30 days. Logout revokes the device token, and password changes invalidate all of the account’s Go sessions.
+
+## Reader, publishing and checkout behavior
+
+- The catalog filters by genres, translation group, status, and distinct published chapter count. Rankings include bookmarks, readers and buyers. Chapter and release lists paginate independently.
+- The reader checks publication and entitlement for the exact translation before fetching its body. A comic manifest and each private WebP segment require the same authorization. Progress saves separately from explicit completion. A stale device write returns HTTP 409 with the current anchor and still merges the furthest progress and completion.
+- Translators can edit their assigned groups’ projects. Updates check the version and record the previous text. Publication, notifications and audit entries commit together. A running server processes due translations every minute. Run `./noviman publish-due` for an immediate pass.
+- Verified accounts can review, discuss, rate, react, vote and report. Attachments are decoded, bounded to 12 megapixels, scaled, and re-encoded as WebP. Administrators can moderate reports. Support tickets and notifications are account-scoped.
+- Checkout follows the source website’s disabled preview mode. Readers can inspect packages, balances, ledger entries, existing orders and owned translations. Web checkout displays a placeholder. Authenticated API order creation returns 503. Login never replays a purchase or unlock.
+
+### Comics
+
+Run `./noviman demo-comic` to install the optional three-panel local example. To prepare an existing translation, place numbered JPEG, PNG or WebP pages in a trusted local directory and run the import command.
+
+```sh
+./noviman import-comic 123 /absolute/path/to/pages
+```
+
+The importer processes files in natural filename order, limits decoding to 16 megapixels and 32 MiB per page, scales to at most 1080 pixels wide, and splits tall pages near quiet rows. It writes segments privately and commits the manifest only after a version check. The pure-Go WebP encoder produces lossless output.
+
+## Verification
+
+```sh
+go mod verify
+go vet ./...
+go test -race -count=1 ./...
+CGO_ENABLED=0 go build -trimpath ./cmd/noviman
+```
+
+The test suite defaults to temporary SQLite databases. To run the domain and HTTP tests on MariaDB, set `NOVIMAN_TEST_MARIADB_DSN` to an **empty disposable database**. Set `NOVIMAN_CHROMEDRIVER` to a matching ChromeDriver executable for the real-browser walkthrough. CI runs these checks.
+
+The original Vazirmatn typeface carries the SIL Open Font License in `internal/noviman/assets/fonts/OFL.txt`.

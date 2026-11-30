@@ -4,6 +4,9 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: noviman-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -25,25 +28,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Resolve dependencies
+      - name: Verify modules and Go formatting
         run: |
-          go mod download all
           go mod verify
-      - name: Check and capture Go formatting
-        run: |
-          gofmt -w cmd internal
-          go mod tidy
-          python3 - <<'PY'
-          import base64, pathlib
-          for p in [*sorted(pathlib.Path("cmd").rglob("*.go")), *sorted(pathlib.Path("internal").rglob("*.go")), pathlib.Path("go.sum"), pathlib.Path("go.mod")]:
-              data = base64.b64encode(p.read_bytes()).decode()
-              for i in range(0, len(data), 2000):
-                  print("NOVIMAN_FORMAT", p.as_posix(), i, data[i:i+2000])
-          PY
+          go mod tidy -diff
+          test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
       - name: SQLite and mobile-width Chrome walkthrough
-        run: NOVIMAN_CHROMEDRIVER=$(command -v chromedriver) go test -race -count=1 -v ./...
-      - run: go test -race -count=1 ./...
+        run: |
+          driver="$(command -v chromedriver)"
+          NOVIMAN_CHROMEDRIVER="$driver" go test -race -count=1 -v ./...
+      - name: MariaDB integration tests
+        run: go test -race -count=1 -v ./...
         env:
           NOVIMAN_TEST_MARIADB_DSN: noviman:ci-local@tcp(127.0.0.1:3306)/noviman_test
-      - run: CGO_ENABLED=0 go build -trimpath ./cmd/noviman
+      - name: Build standalone binary
+        run: CGO_ENABLED=0 go build -trimpath ./cmd/noviman

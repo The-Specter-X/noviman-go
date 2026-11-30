@@ -1,89 +1,416 @@
 package noviman
 
 import (
- "bytes"
- "context"
- "encoding/json"
- "fmt"
- "image"
- "image/color"
- "image/png"
- "io"
- "mime/multipart"
- "net/http"
- "net/http/httptest"
- "net/url"
- "os"
- "path/filepath"
- "regexp"
- "strings"
- "sync"
- "testing"
- "time"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
-type client struct{server *Server;token string;cookie *http.Cookie;csrf string}
-func(cl *client)do(method,path,kind string,body io.Reader)*httptest.ResponseRecorder{r:=httptest.NewRequest(method,path,body);if kind!=""{r.Header.Set("Content-Type",kind)};if cl.token!=""{r.Header.Set("Authorization","Bearer "+cl.token)};if cl.cookie!=nil{r.AddCookie(cl.cookie)};if cl.csrf!=""{r.Header.Set("X-CSRF-TOKEN",cl.csrf)};w:=httptest.NewRecorder();cl.server.ServeHTTP(w,r);for _,ck:=range w.Result().Cookies(){if ck.Name=="noviman_session"{cl.cookie=ck}};return w}
-func status(t *testing.T,w *httptest.ResponseRecorder,code int){t.Helper();if w.Code!=code{t.Fatalf("expected HTTP %d, received %d: %.400s",code,w.Code,w.Body.String())}}
-func(cl *client)api(t *testing.T,method,path string,v Row,code int)Row{t.Helper();var b io.Reader;if v!=nil{b=strings.NewReader(jsonString(v))};w:=cl.do(method,"/api/v1/"+path,"application/json",b);if w.Code!=code{t.Fatalf("%s %s: expected HTTP %d, received %d: %.400s",method,path,code,w.Code,w.Body.String())};if !strings.Contains(w.Header().Get("Cache-Control"),"no-store"){t.Fatal("missing no-store")};if w.Body.Len()==0{return nil};var out Row;d:=json.NewDecoder(w.Body);d.UseNumber();if e:=d.Decode(&out);e!=nil{t.Fatal(e)};return out}
-func(cl *client)get(t *testing.T,path string,code int)string{t.Helper();w:=cl.do("GET",path,"",nil);status(t,w,code);body:=w.Body.String();if m:=regexp.MustCompile("name=\"csrf-token\" content=\"([^\"]+)\"").FindStringSubmatch(body);len(m)>1{cl.csrf=m[1]};return body}
-func(cl *client)form(t *testing.T,path string,data url.Values,code int)*httptest.ResponseRecorder{t.Helper();w:=cl.do("POST",path,"application/x-www-form-urlencoded",strings.NewReader(data.Encode()));status(t,w,code);return w}
-func device(t *testing.T,s *Server,name string)*client{t.Helper();c:=&client{server:s};r:=c.api(t,"POST","session",Row{"login":name,"password":"Noviman-demo-2026!"},200);c.token=str(r["token"]);return c}
-func browser(t *testing.T,s *Server,name string)*client{t.Helper();c:=&client{server:s};c.get(t,"/login",200);c.form(t,"/login",url.Values{"login":{name},"password":{"Noviman-demo-2026!"}},303);c.get(t,"/account",200);return c}
-func TestPlatform(t *testing.T){
- cfg:=Config{DataDir:t.TempDir(),Origin:"http://127.0.0.1:8000"};if d:=os.Getenv("NOVIMAN_TEST_MARIADB_DSN");d!=""{cfg.Driver="mysql";cfg.DSN=d}
- s,e:=Open(cfg);if e!=nil{t.Fatal(e)};defer s.DB.Close();ctx:=context.Background();if e=s.Migrate(ctx);e!=nil{t.Fatal(e)};if e=s.Migrate(ctx);e!=nil{t.Fatal(e)};if e=s.SeedDemo(ctx);e!=nil{t.Fatal(e)};if e=s.SeedDemo(ctx);e==nil{t.Fatal("second demo seed succeeded")}
- srv:=NewServer(s);q:=queries{ctx,s.DB};slug:="/novels/city-of-last-stars";guest:=&client{server:srv};reader:=device(t,srv,"reader");other:=device(t,srv,"translator")
- one:=func(sql string,args ...any)int64{return num(q.one(sql,args...)["id"])}
- free:=one("SELECT t.id"+variants+" AND n.slug='city-of-last-stars' AND ch.number=2 ORDER BY t.id LIMIT 1");paid:=one("SELECT translation_id AS id FROM entitlements LIMIT 1");locked:=one("SELECT t.id"+variants+" AND ch.number=4 AND n.slug='city-of-last-stars' AND t.id<>? LIMIT 1",paid)
- t.Run("public pages and catalog types",func(t *testing.T){
- for _,p:=range []string{"/","/?page=2","/browse?sort=rating","/rankings?sort=buyers","/rankings?type=groups","/translators/mahnevis",slug,slug+"/chapter/1","/store","/register","/forgot-password","/pages/faq","/comments/1"}{guest.get(t,p,200)}
- for _,p:=range []string{"releases","rankings?sort=readers","novels?q=شهر","filters","groups","groups/1","novels/1/chapters?after=1","novels/1/chapters?before=4","novels/1/discussion"}{guest.api(t,"GET",p,nil,200)}
- o:=guest.api(t,"GET","novels/1",nil,200);for _,k:=range []string{"id","cover","chapters"}{if _,ok:=o[k].(json.Number);!ok{t.Fatalf("%s is %T",k,o[k])}};if num(o["chapters"])!=12{t.Fatalf("unexpected chapter count %v",o)}
- r:=guest.api(t,"GET","novels?group=1&min=7",nil,200);for _,item:=range r["data"].([]any){if num(item.(map[string]any)["id"])==1{t.Fatal("canonical count incorrect")}}
- guest.api(t,"GET","novels?sort=invalid",nil,422);guest.api(t,"GET","novels?page=0",nil,422)
- })
- t.Run("publication and entitlement boundaries",func(t *testing.T){
- uri:=func(id int64)string{return fmt.Sprintf("translations/%d/content",id)};guest.api(t,"GET",uri(free),nil,200);guest.api(t,"GET",uri(paid),nil,403);reader.api(t,"GET",uri(paid),nil,200);reader.api(t,"GET",uri(locked),nil,403);other.api(t,"GET",uri(paid),nil,403)
- draft:=one("SELECT id FROM translations WHERE state='draft' LIMIT 1");guest.api(t,"GET",uri(draft),nil,404);invalid:=client{server:srv,token:"expired"};invalid.api(t,"GET","novels",nil,401)
- guest.api(t,"POST","orders",Row{},401);reader.api(t,"POST","orders",Row{"kind":"unlock","item":locked},503);w:=reader.api(t,"GET","wallet",nil,200);if num(w["balance"])!=120||w["mode"]!="disabled"{t.Fatal(w)}
- })
- t.Run("two-device progress conflict",func(t *testing.T){uri:=fmt.Sprintf("translations/%d/position",free);payload:=Row{"base":0,"revision":1,"offset":8,"paragraph":0,"column":8,"fraction":0.25,"furthest":25,"complete":false};var wg sync.WaitGroup;results:=make(chan int,2)
- for range 2{wg.Add(1);go func(){defer wg.Done();c:=client{server:srv,token:reader.token};w:=c.do("PUT","/api/v1/"+uri,"application/json",strings.NewReader(jsonString(payload)));results<-w.Code}()};wg.Wait();close(results);codes:=map[int]int{};for code:=range results{codes[code]++};if codes[200]!=1||codes[409]!=1{t.Fatal(codes)}
- payload["furthest"]=80;payload["complete"]=true;payload["offset"]=150;r:=reader.api(t,"PUT",uri,payload,409);if num(r["base"])!=1||num(r["offset"])!=8||num(r["furthest"])!=80||r["complete"]!=true{t.Fatal(r)};reader.api(t,"PUT",fmt.Sprintf("translations/%d/position",locked),payload,403)
- })
- t.Run("bookmarks follows support and moderation",func(t *testing.T){
- for _,path:=range []string{"account","owned","library","wallet","inbox","tickets","novels/1/bookmark"}{reader.api(t,"GET",path,nil,200)}
- reader.api(t,"PUT","novels/1/bookmark",Row{"group_id":999999},422);reader.api(t,"PUT","novels/1/bookmark",Row{"active":true,"group_id":1},200);reader.api(t,"PUT","groups/1/follow",Row{"active":true},204)
- reader.api(t,"POST","tickets",Row{"subject":"request","body":"private question"},204);id:=one("SELECT id FROM tickets WHERE subject='request'");other.api(t,"GET",fmt.Sprintf("tickets/%d",id),nil,404);reader.api(t,"POST",fmt.Sprintf("tickets/%d",id),Row{"body":"follow-up","status":"closed"},204)
- for _,text:=range []string{"review-1","review-2"}{reader.api(t,"POST","novels/1/discussion",Row{"kind":"review","body":text},204)}
- rid:=one("SELECT id FROM comments WHERE body='review-2'");reader.api(t,"POST",fmt.Sprintf("comments/%d/vote",rid),Row{"value":1},403);other.api(t,"POST",fmt.Sprintf("comments/%d/vote",rid),Row{"value":1},204);other.api(t,"POST",fmt.Sprintf("comments/%d/report",rid),Row{"reason":"test"},204);reader.api(t,"POST","reactions",Row{"type":"novel","target":1,"emoji":"love"},204);reader.api(t,"POST","novels/1/rating",Row{"score":8},204)
- })
- t.Run("browser csrf purchase and bookmark intentions",func(t *testing.T){
- c:=&client{server:srv};c.get(t,"/login",200);csrf:=c.csrf;c.csrf="";c.form(t,"/login",url.Values{"login":{"reader"},"password":{"Noviman-demo-2026!"}},403);c.csrf=csrf;c.form(t,"/store/1/checkout",nil,303);w:=c.form(t,"/login",url.Values{"login":{"reader"},"password":{"Noviman-demo-2026!"}},303);if w.Header().Get("Location")!="/"{t.Fatal("financial intention replayed")}
- c.get(t,"/account",200);for _,p:=range []string{"/reading-list","/notifications","/tickets/NV-DEMO000001","/wallet",slug}{c.get(t,p,200)};c.get(t,"/workspace",403);c.get(t,"/admin",403)
- anon:=&client{server:srv};anon.get(t,slug,200);anon.form(t,slug+"/bookmark",nil,303);w=anon.form(t,"/login",url.Values{"login":{"reader"},"password":{"Noviman-demo-2026!"}},303);if w.Header().Get("Location")!=slug{t.Fatal("bookmark continuation lost")}
- })
- t.Run("publisher ownership revisions scheduler and admin",func(t *testing.T){
- editor:=browser(t,srv,"translator");editor.get(t,"/workspace",200);editor.get(t,"/workspace/new",200);editor.get(t,"/workspace/2/edit",403)
- vals:=url.Values{"project_id":{"1"},"number":{"55"},"title":{"new translation"},"body":{"protected draft"},"state":{"draft"},"version":{"0"},"coin_price":{"0"}};w:=editor.form(t,"/workspace",vals,303);path:=strings.TrimSuffix(w.Header().Get("Location"),"/edit");id:=one("SELECT id FROM translations WHERE title='new translation'");guest.api(t,"GET",fmt.Sprintf("translations/%d/content",id),nil,404)
- vals.Set("state","scheduled");vals.Set("scheduled_at",time.Now().Add(48*time.Hour).UTC().Format("2006-01-02T15:04"));vals.Set("version","1");editor.form(t,path,vals,303);editor.form(t,path,vals,409);editor.get(t,path+"/edit",200);q.exec("UPDATE translations SET scheduled_at='2001-01-01 00:00:00' WHERE id=?",id)
- n,e:=s.PublishDue(ctx);if n!=1||e!=nil{t.Fatalf("publish %d %v",n,e)};n,e=s.PublishDue(ctx);if n!=0||e!=nil{t.Fatal(n,e)};guest.api(t,"GET",fmt.Sprintf("translations/%d/content",id),nil,200)
- admin:=browser(t,srv,"admin");admin.get(t,"/admin",200);admin.get(t,"/tickets/NV-DEMO000001",200);admin.form(t,"/tickets/NV-DEMO000001/reply",url.Values{"body":{"reply"},"status":{"closed"}},303)
- report:=q.one("SELECT id,comment_id FROM reports LIMIT 1");admin.form(t,fmt.Sprintf("/admin/reports/%v",report["id"]),url.Values{"action":{"hide"}},303);guest.api(t,"GET",fmt.Sprintf("comments/%v/replies",report["comment_id"]),nil,404)
- admin.form(t,"/admin/novels",url.Values{"title":{"Test novel"},"author":{"Test author"},"slug":{"test-novel"},"synopsis":{"Example text"},"status":{"ongoing"},"genres[]":{"1","2"},"cover":{"2"}},303)
- admin.form(t,"/admin/groups",url.Values{"name":{"Test group"},"slug":{"test-group"},"bio":{"Demo group"},"owner":{"2"}},303);group:=one("SELECT id FROM `groups` WHERE slug='test-group'");novel:=one("SELECT id FROM novels WHERE slug='test-novel'");admin.form(t,"/admin/projects",url.Values{"group_id":{str(group)},"novel_id":{str(novel)}},303);editor.get(t,"/workspace/new",200)
- })
- t.Run("comic admission revisions and image sanitization",func(t *testing.T){
- dir:=t.TempDir();img:=image.NewRGBA(image.Rect(0,0,32,1800));img.Set(0,0,color.White);f,e:=os.Create(filepath.Join(dir,"1.png"));if e!=nil{t.Fatal(e)};if e=png.Encode(f,img);e!=nil{t.Fatal(e)};f.Close();if e=s.ImportComic(ctx,paid,dir);e!=nil{t.Fatal(e)}
- uri:=fmt.Sprintf("translations/%d/content",paid);reader.api(t,"GET",uri,nil,406);manifest:=reader.api(t,"GET",uri+"?format=segments",nil,200);panels:=manifest["segments"].([]any);if len(panels)!=2||manifest["body"]!=nil{t.Fatal(manifest)}
- seg:=fmt.Sprintf("translations/%d/segments/%v/%v",paid,manifest["revision"],panels[0].(map[string]any)["id"]);w:=reader.do("GET","/api/v1/"+seg,"",nil);status(t,w,200);if w.Header().Get("Content-Type")!="image/webp"||!bytes.HasPrefix(w.Body.Bytes(),[]byte("RIFF")){t.Fatal("invalid WebP")};other.api(t,"GET",seg,nil,403);q.exec("UPDATE translations SET version=version+1 WHERE id=?",paid);reader.api(t,"GET",seg,nil,404)
- var b bytes.Buffer;mw:=multipart.NewWriter(&b);mw.WriteField("kind","comment");mw.WriteField("body","test attachment");part,e:=mw.CreateFormFile("image","art.png");if e!=nil{t.Fatal(e)};png.Encode(part,img);mw.Close();w=reader.do("POST","/api/v1/novels/1/discussion",mw.FormDataContentType(),&b);status(t,w,204);r:=q.one("SELECT image FROM comments WHERE body='test attachment'");w=guest.do("GET","/storage/"+str(r["image"]),"",nil);status(t,w,200);if !bytes.HasPrefix(w.Body.Bytes(),[]byte("RIFF")){t.Fatal("attachment not converted")}
- })
- t.Run("demo comic is repeatable",func(t *testing.T){for range 2{if e:=s.DemoComic(ctx);e!=nil{t.Fatal(e)}};id:=one("SELECT t.id"+variants+" AND n.slug='mobile-demo-comic'");out:=guest.api(t,"GET",fmt.Sprintf("translations/%d/content?format=segments",id),nil,200);if len(out["segments"].([]any))!=3{t.Fatal(out)}})
- t.Run("register verify recover and revoke devices",func(t *testing.T){
- c:=&client{server:srv};pass:="New-password-123";c.api(t,"POST","register",Row{"username":"HELLO","email":"HELLO@example.test","password":pass,"password_confirmation":pass,"role":"admin"},201);c.token=str(c.api(t,"POST","session",Row{"login":"hello","password":pass},200)["token"]);c.api(t,"POST","novels/1/rating",Row{"score":6},403)
- link:=func(kind string)string{t.Helper();files,e:=filepath.Glob(filepath.Join(cfg.DataDir,"mail","*.txt"));if e!=nil{t.Fatal(e)};for _,p:=range files{b,_:=os.ReadFile(p);for _,line:=range strings.Split(string(b),"\n"){if strings.Contains(line,kind){u,e:=url.Parse(line);if e!=nil{t.Fatal(e)};return u.RequestURI()}}};t.Fatalf("no %s mail",kind);return ""}
- b:=&client{server:srv};verify:=link("/verify-email/");b.get(t,verify,303);b.get(t,verify,422);c.api(t,"POST","novels/1/rating",Row{"score":6},204)
- c.api(t,"PUT","account",Row{"action":"phone","phone":"+989123456789","current_password":pass},204);c.api(t,"POST","recovery",Row{"email":"hello@example.test"},204);reset:=link("/reset-password/");u,_:=url.Parse(reset);b.get(t,reset,200);data:=url.Values{"email":{"hello@example.test"},"token":{filepath.Base(u.Path)},"password":{"Changed-pass-456"},"password_confirmation":{"Changed-pass-456"}};b.form(t,"/reset-password",data,303);b.form(t,"/reset-password",data,422);c.api(t,"GET","account",nil,401)
- })
+
+type client struct {
+	server *Server
+	token  string
+	cookie *http.Cookie
+	csrf   string
+}
+
+func (cl *client) do(method, path, kind string, body io.Reader) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, body)
+	if kind != "" {
+		r.Header.Set("Content-Type", kind)
+	}
+	if cl.token != "" {
+		r.Header.Set("Authorization", "Bearer "+cl.token)
+	}
+	if cl.cookie != nil {
+		r.AddCookie(cl.cookie)
+	}
+	if cl.csrf != "" {
+		r.Header.Set("X-CSRF-TOKEN", cl.csrf)
+	}
+	w := httptest.NewRecorder()
+	cl.server.ServeHTTP(w, r)
+	for _, ck := range w.Result().Cookies() {
+		if ck.Name == "noviman_session" {
+			cl.cookie = ck
+		}
+	}
+	return w
+}
+func status(t *testing.T, w *httptest.ResponseRecorder, code int) {
+	t.Helper()
+	if w.Code != code {
+		t.Fatalf("expected HTTP %d, received %d: %.400s", code, w.Code, w.Body.String())
+	}
+}
+func (cl *client) api(t *testing.T, method, path string, v Row, code int) Row {
+	t.Helper()
+	var b io.Reader
+	if v != nil {
+		b = strings.NewReader(jsonString(v))
+	}
+	w := cl.do(method, "/api/v1/"+path, "application/json", b)
+	if w.Code != code {
+		t.Fatalf("%s %s: expected HTTP %d, received %d: %.400s", method, path, code, w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatal("missing no-store")
+	}
+	if w.Body.Len() == 0 {
+		return nil
+	}
+	var out Row
+	d := json.NewDecoder(w.Body)
+	d.UseNumber()
+	if e := d.Decode(&out); e != nil {
+		t.Fatal(e)
+	}
+	return out
+}
+func (cl *client) get(t *testing.T, path string, code int) string {
+	t.Helper()
+	w := cl.do("GET", path, "", nil)
+	status(t, w, code)
+	body := w.Body.String()
+	if m := regexp.MustCompile("name=\"csrf-token\" content=\"([^\"]+)\"").FindStringSubmatch(body); len(m) > 1 {
+		cl.csrf = m[1]
+	}
+	return body
+}
+func (cl *client) form(t *testing.T, path string, data url.Values, code int) *httptest.ResponseRecorder {
+	t.Helper()
+	w := cl.do("POST", path, "application/x-www-form-urlencoded", strings.NewReader(data.Encode()))
+	status(t, w, code)
+	return w
+}
+func device(t *testing.T, s *Server, name string) *client {
+	t.Helper()
+	c := &client{server: s}
+	r := c.api(t, "POST", "session", Row{"login": name, "password": "Noviman-demo-2026!"}, 200)
+	c.token = str(r["token"])
+	return c
+}
+func browser(t *testing.T, s *Server, name string) *client {
+	t.Helper()
+	c := &client{server: s}
+	c.get(t, "/login", 200)
+	c.form(t, "/login", url.Values{"login": {name}, "password": {"Noviman-demo-2026!"}}, 303)
+	c.get(t, "/account", 200)
+	return c
+}
+func TestPlatform(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8000"}
+	if d := os.Getenv("NOVIMAN_TEST_MARIADB_DSN"); d != "" {
+		cfg.Driver = "mysql"
+		cfg.DSN = d
+	}
+	s, e := Open(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.DB.Close()
+	ctx := context.Background()
+	if e = s.Migrate(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Migrate(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SeedDemo(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.SeedDemo(ctx); e == nil {
+		t.Fatal("second demo seed succeeded")
+	}
+	srv := NewServer(s)
+	q := queries{ctx, s.DB}
+	slug := "/novels/city-of-last-stars"
+	guest := &client{server: srv}
+	reader := device(t, srv, "reader")
+	other := device(t, srv, "translator")
+	one := func(sql string, args ...any) int64 { return num(q.one(sql, args...)["id"]) }
+	free := one("SELECT t.id" + variants + " AND n.slug='city-of-last-stars' AND ch.number=2 ORDER BY t.id LIMIT 1")
+	paid := one("SELECT translation_id AS id FROM entitlements LIMIT 1")
+	locked := one("SELECT t.id"+variants+" AND ch.number=4 AND n.slug='city-of-last-stars' AND t.id<>? LIMIT 1", paid)
+	t.Run("public pages and catalog types", func(t *testing.T) {
+		for _, p := range []string{"/", "/?page=2", "/browse?sort=rating", "/rankings?sort=buyers", "/rankings?type=groups", "/translators/mahnevis", slug, slug + "/chapter/1", "/store", "/register", "/forgot-password", "/pages/faq", "/comments/1"} {
+			guest.get(t, p, 200)
+		}
+		for _, p := range []string{"releases", "rankings?sort=readers", "novels?q=شهر", "filters", "groups", "groups/1", "novels/1/chapters?after=1", "novels/1/chapters?before=4", "novels/1/discussion"} {
+			guest.api(t, "GET", p, nil, 200)
+		}
+		o := guest.api(t, "GET", "novels/1", nil, 200)
+		for _, k := range []string{"id", "cover", "chapters"} {
+			if _, ok := o[k].(json.Number); !ok {
+				t.Fatalf("%s is %T", k, o[k])
+			}
+		}
+		if num(o["chapters"]) != 12 {
+			t.Fatalf("unexpected chapter count %v", o)
+		}
+		r := guest.api(t, "GET", "novels?group=1&min=7", nil, 200)
+		for _, item := range r["data"].([]any) {
+			if num(item.(map[string]any)["id"]) == 1 {
+				t.Fatal("canonical count incorrect")
+			}
+		}
+		guest.api(t, "GET", "novels?sort=invalid", nil, 422)
+		guest.api(t, "GET", "novels?page=0", nil, 422)
+	})
+	t.Run("publication and entitlement boundaries", func(t *testing.T) {
+		uri := func(id int64) string { return fmt.Sprintf("translations/%d/content", id) }
+		guest.api(t, "GET", uri(free), nil, 200)
+		guest.api(t, "GET", uri(paid), nil, 403)
+		reader.api(t, "GET", uri(paid), nil, 200)
+		reader.api(t, "GET", uri(locked), nil, 403)
+		other.api(t, "GET", uri(paid), nil, 403)
+		draft := one("SELECT id FROM translations WHERE state='draft' LIMIT 1")
+		guest.api(t, "GET", uri(draft), nil, 404)
+		invalid := client{server: srv, token: "expired"}
+		invalid.api(t, "GET", "novels", nil, 401)
+		guest.api(t, "POST", "orders", Row{}, 401)
+		reader.api(t, "POST", "orders", Row{"kind": "unlock", "item": locked}, 503)
+		w := reader.api(t, "GET", "wallet", nil, 200)
+		if num(w["balance"]) != 120 || w["mode"] != "disabled" {
+			t.Fatal(w)
+		}
+	})
+	t.Run("two-device progress conflict", func(t *testing.T) {
+		uri := fmt.Sprintf("translations/%d/position", free)
+		payload := Row{"base": 0, "revision": 1, "offset": 8, "paragraph": 0, "column": 8, "fraction": 0.25, "furthest": 25, "complete": false}
+		var wg sync.WaitGroup
+		results := make(chan int, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c := client{server: srv, token: reader.token}
+				w := c.do("PUT", "/api/v1/"+uri, "application/json", strings.NewReader(jsonString(payload)))
+				results <- w.Code
+			}()
+		}
+		wg.Wait()
+		close(results)
+		codes := map[int]int{}
+		for code := range results {
+			codes[code]++
+		}
+		if codes[200] != 1 || codes[409] != 1 {
+			t.Fatal(codes)
+		}
+		payload["furthest"] = 80
+		payload["complete"] = true
+		payload["offset"] = 150
+		r := reader.api(t, "PUT", uri, payload, 409)
+		if num(r["base"]) != 1 || num(r["offset"]) != 8 || num(r["furthest"]) != 80 || r["complete"] != true {
+			t.Fatal(r)
+		}
+		reader.api(t, "PUT", fmt.Sprintf("translations/%d/position", locked), payload, 403)
+	})
+	t.Run("bookmarks follows support and moderation", func(t *testing.T) {
+		for _, path := range []string{"account", "owned", "library", "wallet", "inbox", "tickets", "novels/1/bookmark"} {
+			reader.api(t, "GET", path, nil, 200)
+		}
+		reader.api(t, "PUT", "novels/1/bookmark", Row{"group_id": 999999}, 422)
+		reader.api(t, "PUT", "novels/1/bookmark", Row{"active": true, "group_id": 1}, 200)
+		reader.api(t, "PUT", "groups/1/follow", Row{"active": true}, 204)
+		reader.api(t, "POST", "tickets", Row{"subject": "request", "body": "private question"}, 204)
+		id := one("SELECT id FROM tickets WHERE subject='request'")
+		other.api(t, "GET", fmt.Sprintf("tickets/%d", id), nil, 404)
+		reader.api(t, "POST", fmt.Sprintf("tickets/%d", id), Row{"body": "follow-up", "status": "closed"}, 204)
+		for _, text := range []string{"review-1", "review-2"} {
+			reader.api(t, "POST", "novels/1/discussion", Row{"kind": "review", "body": text}, 204)
+		}
+		rid := one("SELECT id FROM comments WHERE body='review-2'")
+		reader.api(t, "POST", fmt.Sprintf("comments/%d/vote", rid), Row{"value": 1}, 403)
+		other.api(t, "POST", fmt.Sprintf("comments/%d/vote", rid), Row{"value": 1}, 204)
+		other.api(t, "POST", fmt.Sprintf("comments/%d/report", rid), Row{"reason": "test"}, 204)
+		reader.api(t, "POST", "reactions", Row{"type": "novel", "target": 1, "emoji": "love"}, 204)
+		reader.api(t, "POST", "novels/1/rating", Row{"score": 8}, 204)
+	})
+	t.Run("browser csrf purchase and bookmark intentions", func(t *testing.T) {
+		c := &client{server: srv}
+		c.get(t, "/login", 200)
+		csrf := c.csrf
+		c.csrf = ""
+		c.form(t, "/login", url.Values{"login": {"reader"}, "password": {"Noviman-demo-2026!"}}, 403)
+		c.csrf = csrf
+		c.form(t, "/store/1/checkout", nil, 303)
+		w := c.form(t, "/login", url.Values{"login": {"reader"}, "password": {"Noviman-demo-2026!"}}, 303)
+		if w.Header().Get("Location") != "/" {
+			t.Fatal("financial intention replayed")
+		}
+		c.get(t, "/account", 200)
+		for _, p := range []string{"/reading-list", "/notifications", "/tickets/NV-DEMO000001", "/wallet", slug} {
+			c.get(t, p, 200)
+		}
+		c.get(t, "/workspace", 403)
+		c.get(t, "/admin", 403)
+		anon := &client{server: srv}
+		anon.get(t, slug, 200)
+		anon.form(t, slug+"/bookmark", nil, 303)
+		w = anon.form(t, "/login", url.Values{"login": {"reader"}, "password": {"Noviman-demo-2026!"}}, 303)
+		if w.Header().Get("Location") != slug {
+			t.Fatal("bookmark continuation lost")
+		}
+	})
+	t.Run("publisher ownership revisions scheduler and admin", func(t *testing.T) {
+		editor := browser(t, srv, "translator")
+		editor.get(t, "/workspace", 200)
+		editor.get(t, "/workspace/new", 200)
+		editor.get(t, "/workspace/2/edit", 403)
+		vals := url.Values{"project_id": {"1"}, "number": {"55"}, "title": {"new translation"}, "body": {"protected draft"}, "state": {"draft"}, "version": {"0"}, "coin_price": {"0"}}
+		w := editor.form(t, "/workspace", vals, 303)
+		path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")
+		id := one("SELECT id FROM translations WHERE title='new translation'")
+		guest.api(t, "GET", fmt.Sprintf("translations/%d/content", id), nil, 404)
+		vals.Set("state", "scheduled")
+		vals.Set("scheduled_at", time.Now().Add(48*time.Hour).UTC().Format("2006-01-02T15:04"))
+		vals.Set("version", "1")
+		editor.form(t, path, vals, 303)
+		editor.form(t, path, vals, 409)
+		editor.get(t, path+"/edit", 200)
+		q.exec("UPDATE translations SET scheduled_at='2001-01-01 00:00:00' WHERE id=?", id)
+		n, e := s.PublishDue(ctx)
+		if n != 1 || e != nil {
+			t.Fatalf("publish %d %v", n, e)
+		}
+		n, e = s.PublishDue(ctx)
+		if n != 0 || e != nil {
+			t.Fatal(n, e)
+		}
+		guest.api(t, "GET", fmt.Sprintf("translations/%d/content", id), nil, 200)
+		admin := browser(t, srv, "admin")
+		admin.get(t, "/admin", 200)
+		admin.get(t, "/tickets/NV-DEMO000001", 200)
+		admin.form(t, "/tickets/NV-DEMO000001/reply", url.Values{"body": {"reply"}, "status": {"closed"}}, 303)
+		report := q.one("SELECT id,comment_id FROM reports LIMIT 1")
+		admin.form(t, fmt.Sprintf("/admin/reports/%v", report["id"]), url.Values{"action": {"hide"}}, 303)
+		guest.api(t, "GET", fmt.Sprintf("comments/%v/replies", report["comment_id"]), nil, 404)
+		admin.form(t, "/admin/novels", url.Values{"title": {"Test novel"}, "author": {"Test author"}, "slug": {"test-novel"}, "synopsis": {"Example text"}, "status": {"ongoing"}, "genres[]": {"1", "2"}, "cover": {"2"}}, 303)
+		admin.form(t, "/admin/groups", url.Values{"name": {"Test group"}, "slug": {"test-group"}, "bio": {"Demo group"}, "owner": {"2"}}, 303)
+		group := one("SELECT id FROM `groups` WHERE slug='test-group'")
+		novel := one("SELECT id FROM novels WHERE slug='test-novel'")
+		admin.form(t, "/admin/projects", url.Values{"group_id": {str(group)}, "novel_id": {str(novel)}}, 303)
+		editor.get(t, "/workspace/new", 200)
+	})
+	t.Run("comic admission revisions and image sanitization", func(t *testing.T) {
+		dir := t.TempDir()
+		img := image.NewRGBA(image.Rect(0, 0, 32, 1800))
+		img.Set(0, 0, color.White)
+		f, e := os.Create(filepath.Join(dir, "1.png"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = png.Encode(f, img); e != nil {
+			t.Fatal(e)
+		}
+		f.Close()
+		if e = s.ImportComic(ctx, paid, dir); e != nil {
+			t.Fatal(e)
+		}
+		uri := fmt.Sprintf("translations/%d/content", paid)
+		reader.api(t, "GET", uri, nil, 406)
+		manifest := reader.api(t, "GET", uri+"?format=segments", nil, 200)
+		panels := manifest["segments"].([]any)
+		if len(panels) != 2 || manifest["body"] != nil {
+			t.Fatal(manifest)
+		}
+		seg := fmt.Sprintf("translations/%d/segments/%v/%v", paid, manifest["revision"], panels[0].(map[string]any)["id"])
+		w := reader.do("GET", "/api/v1/"+seg, "", nil)
+		status(t, w, 200)
+		if w.Header().Get("Content-Type") != "image/webp" || !bytes.HasPrefix(w.Body.Bytes(), []byte("RIFF")) {
+			t.Fatal("invalid WebP")
+		}
+		other.api(t, "GET", seg, nil, 403)
+		q.exec("UPDATE translations SET version=version+1 WHERE id=?", paid)
+		reader.api(t, "GET", seg, nil, 404)
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField("kind", "comment")
+		mw.WriteField("body", "test attachment")
+		part, e := mw.CreateFormFile("image", "art.png")
+		if e != nil {
+			t.Fatal(e)
+		}
+		png.Encode(part, img)
+		mw.Close()
+		w = reader.do("POST", "/api/v1/novels/1/discussion", mw.FormDataContentType(), &b)
+		status(t, w, 204)
+		r := q.one("SELECT image FROM comments WHERE body='test attachment'")
+		w = guest.do("GET", "/storage/"+str(r["image"]), "", nil)
+		status(t, w, 200)
+		if !bytes.HasPrefix(w.Body.Bytes(), []byte("RIFF")) {
+			t.Fatal("attachment not converted")
+		}
+	})
+	t.Run("demo comic is repeatable", func(t *testing.T) {
+		for range 2 {
+			if e := s.DemoComic(ctx); e != nil {
+				t.Fatal(e)
+			}
+		}
+		id := one("SELECT t.id" + variants + " AND n.slug='mobile-demo-comic'")
+		out := guest.api(t, "GET", fmt.Sprintf("translations/%d/content?format=segments", id), nil, 200)
+		if len(out["segments"].([]any)) != 3 {
+			t.Fatal(out)
+		}
+	})
+	t.Run("register verify recover and revoke devices", func(t *testing.T) {
+		c := &client{server: srv}
+		pass := "New-password-123"
+		c.api(t, "POST", "register", Row{"username": "HELLO", "email": "HELLO@example.test", "password": pass, "password_confirmation": pass, "role": "admin"}, 201)
+		c.token = str(c.api(t, "POST", "session", Row{"login": "hello", "password": pass}, 200)["token"])
+		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 403)
+		link := func(kind string) string {
+			t.Helper()
+			files, e := filepath.Glob(filepath.Join(cfg.DataDir, "mail", "*.txt"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			for _, p := range files {
+				b, _ := os.ReadFile(p)
+				for _, line := range strings.Split(string(b), "\n") {
+					if strings.Contains(line, kind) {
+						u, e := url.Parse(line)
+						if e != nil {
+							t.Fatal(e)
+						}
+						return u.RequestURI()
+					}
+				}
+			}
+			t.Fatalf("no %s mail", kind)
+			return ""
+		}
+		b := &client{server: srv}
+		verify := link("/verify-email/")
+		b.get(t, verify, 303)
+		b.get(t, verify, 422)
+		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 204)
+		c.api(t, "PUT", "account", Row{"action": "phone", "phone": "+989123456789", "current_password": pass}, 204)
+		c.api(t, "POST", "recovery", Row{"email": "hello@example.test"}, 204)
+		reset := link("/reset-password/")
+		u, _ := url.Parse(reset)
+		b.get(t, reset, 200)
+		data := url.Values{"email": {"hello@example.test"}, "token": {filepath.Base(u.Path)}, "password": {"Changed-pass-456"}, "password_confirmation": {"Changed-pass-456"}}
+		b.form(t, "/reset-password", data, 303)
+		b.form(t, "/reset-password", data, 422)
+		c.api(t, "GET", "account", nil, 401)
+	})
 }
