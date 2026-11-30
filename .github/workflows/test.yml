@@ -1,7 +1,6 @@
 name: Verify Go backend
 on:
   push:
-    paths: ['.github/workflows/test.yml', 'cmd/**', 'go.sum']
   pull_request:
 permissions:
   contents: read
@@ -42,7 +41,8 @@ jobs:
                   print("NOVIMAN_FORMAT", p.as_posix(), i, data[i:i+2000])
           PY
       - run: go vet ./...
-      - run: go test -race -count=1 ./...
+      - name: SQLite and mobile-width Chrome walkthrough
+        run: NOVIMAN_CHROMEDRIVER=$(command -v chromedriver) go test -race -count=1 -v ./...
       - run: go test -race -count=1 ./...
         env:
           NOVIMAN_TEST_MARIADB_DSN: noviman:ci-local@tcp(127.0.0.1:3306)/noviman_test
