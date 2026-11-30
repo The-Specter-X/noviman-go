@@ -1,0 +1,102 @@
+package noviman
+
+import (
+ "bytes"
+ "crypto/rand"
+ "crypto/sha256"
+ "crypto/subtle"
+ "embed"
+ "encoding/hex"
+ "encoding/json"
+ "html/template"
+ "io"
+ "io/fs"
+ "log"
+ "mime"
+ "net"
+ "net/http"
+ "net/url"
+ "slices"
+ "strconv"
+ "strings"
+ "sync"
+ "time"
+ "unicode/utf8"
+)
+
+//go:embed templates/*.html assets
+var files embed.FS
+type Server struct{*Store;mux *http.ServeMux;views *template.Template;mu sync.Mutex;limits map[string]window;sweep time.Time}
+type window struct{until time.Time;count int}
+type call struct{queries;s *Server;w http.ResponseWriter;r *http.Request;user,session,form Row;uid int64;api bool;status int;name string;after []func()}
+type endpoint func(*call)any
+type redirect string
+type fileBody struct{data []byte;mime string}
+func token()string{var b [32]byte;_,e:=rand.Read(b[:]);check(e);return hex.EncodeToString(b[:])}
+func digest(s string)string{b:=sha256.Sum256([]byte(s));return hex.EncodeToString(b[:])}
+func NewServer(s *Store)*Server{
+ srv:=&Server{Store:s,mux:http.NewServeMux(),limits:map[string]window{}}
+ funcs:=template.FuncMap{"eqs":func(a,b any)bool{return str(a)==str(b)},"hasQuery":func(q url.Values,k string,v any)bool{return slices.Contains(q[k],str(v))},"dict":func(kv ...any)Row{r:=Row{};for i:=0;i+1<len(kv);i+=2{r[str(kv[i])]=kv[i+1]};return r}}
+ srv.views=template.Must(template.New("").Funcs(funcs).ParseFS(files,"templates/*.html"));assets,e:=fs.Sub(files,"assets");check(e)
+ srv.mux.Handle("GET /assets/",http.StripPrefix("/assets/",http.FileServerFS(assets)));srv.apiRoutes();srv.webRoutes();return srv
+}
+func(s *Server)ServeHTTP(w http.ResponseWriter,r *http.Request){w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Referrer-Policy","same-origin");s.mux.ServeHTTP(w,r)}
+func(s *Server)rate(key string,max int){s.mu.Lock();defer s.mu.Unlock();n:=time.Now();if n.After(s.sweep){for k,v:=range s.limits{if !v.until.After(n){delete(s.limits,k)}};s.sweep=n.Add(time.Minute)};v:=s.limits[key];if !v.until.After(n){v=window{until:n.Add(time.Minute)}};v.count++;s.limits[key]=v;require(v.count<=max,429,"کمی بعد دوباره تلاش کنید")}
+func(s *Server)route(pattern,name,access string,limit int,fn endpoint){
+ s.mux.HandleFunc(pattern,func(w http.ResponseWriter,r *http.Request){
+ c:=&call{queries:queries{r.Context(),s.DB},s:s,w:w,r:r,api:strings.HasPrefix(r.URL.Path,"/api/"),status:200,name:name}
+ w.Header().Set("Cache-Control","private, no-store")
+ defer func(){if v:=recover();v!=nil{code,msg:=500,"خطای داخلی سرور";if e,ok:=v.(failure);ok{code,msg=e.status,e.message}else if e,ok:=v.(error);ok&&duplicate(e){code,msg=409,"این مقدار قبلاً ثبت شده است"}else{log.Printf("%s: %v",name,v)};if code==429{w.Header().Set("Retry-After","60")};if c.api{writeJSON(w,code,Row{"message":msg})}else{http.Error(w,msg,code)}}}()
+ ip,_,_:=net.SplitHostPort(r.RemoteAddr);if limit>0{s.rate(name+"/"+ip,limit)}
+ c.loadSession();if access!="public"&&c.uid==0{if !c.api{http.Redirect(w,r,"/login",303);return};panic(failure{401,"ورود لازم است"})}
+ if access=="verified"||access=="staff"||access=="admin"{require(c.user["email_verified_at"]!=nil,403,"ایمیل را تأیید کنید")}
+ if access=="admin"{require(c.user["role"]=="admin",403,"دسترسی مجاز نیست")}
+ if access=="staff"&&c.user["role"]!="admin"{require(c.find("SELECT group_id FROM group_user WHERE user_id=? LIMIT 1",c.uid)!=nil,403,"دسترسی مجاز نیست")}
+ if r.Method!="GET"&&r.Method!="HEAD"{c.readInput();if r.MultipartForm!=nil{defer r.MultipartForm.RemoveAll()};if !c.api{v:=str(c.form["_token"]);if v==""{v=r.Header.Get("X-CSRF-TOKEN")};require(v!=""&&subtle.ConstantTimeCompare([]byte(v),[]byte(str(c.session["csrf"])))==1,403,"فرم منقضی شده است")}}
+ out:=fn(c);for _,f:=range c.after{f()}
+ switch v:=out.(type){case redirect:http.Redirect(w,r,string(v),303);case fileBody:w.Header().Set("Content-Type",v.mime);w.WriteHeader(c.status);_,_=w.Write(v.data)
+ default:if c.api{if out==nil{w.WriteHeader(204)}else{writeJSON(w,c.status,v)}}else if out==nil{http.Redirect(w,r,c.back(),303)}else{c.render(out.(Row))}}
+ })
+}
+func duplicate(e error)bool{s:=strings.ToLower(e.Error());return strings.Contains(s,"unique constraint")||strings.Contains(s,"duplicate entry")}
+func writeJSON(w http.ResponseWriter,status int,v any){b,e:=json.Marshal(v);check(e);w.Header().Set("Content-Type","application/json; charset=utf-8");w.WriteHeader(status);_,_=w.Write(b)}
+func(c *call)back()string{u,e:=url.Parse(c.r.Referer());if e==nil&&u.Host==c.r.Host&&strings.HasPrefix(u.Path,"/")&&!strings.HasPrefix(u.Path,"//"){return u.RequestURI()};return "/"}
+func(c *call)atomic(fn func()){old:=c.queries;defer func(){c.queries=old}();c.s.transaction(c.ctx,func(q queries){c.queries=q;fn()})}
+func(c *call)readInput(){
+ r:=c.r;r.Body=http.MaxBytesReader(c.w,r.Body,4<<20);c.form=Row{};kind,_,_:=mime.ParseMediaType(r.Header.Get("Content-Type"))
+ switch kind{
+ case "application/json":d:=json.NewDecoder(r.Body);d.UseNumber();require(d.Decode(&c.form)==nil&&c.form!=nil,422,"JSON نامعتبر");var extra any;require(d.Decode(&extra)==io.EOF,422,"JSON نامعتبر")
+ case "multipart/form-data","application/x-www-form-urlencoded","":
+ var err error;if kind=="multipart/form-data"{err=r.ParseMultipartForm(4<<20)}else{err=r.ParseForm()};require(err==nil,422,"فرم نامعتبر")
+ for k,v:=range r.PostForm{if strings.HasSuffix(k,"[]"){c.form[strings.TrimSuffix(k,"[]")]=v}else{c.form[k]=v[0]}}
+ default:panic(failure{415,"قالب ناشناخته"})}
+}
+func(c *call)text(k string,max int,required bool)string{v:=c.form[k];s,ok:=v.(string);require(v==nil||ok,422,k);if !strings.Contains(k,"password"){s=strings.TrimSpace(s)};require(utf8.RuneCountInString(s)<=max&&(!required||s!=""),422,k);return s}
+func integer(v any,k string,min,max int64)int64{i,e:=strconv.ParseInt(str(v),10,64);require(e==nil&&i>=min&&i<=max,422,k);return i}
+func(c *call)int(k string,min,max int64)int64{return integer(c.form[k],k,min,max)}
+func boolean(v any,k string)bool{s:=str(v);require(s=="true"||s=="false"||s=="0"||s=="1"||s=="on",422,k);return s=="true"||s=="1"||s=="on"}
+func(c *call)boolean(k string)bool{return boolean(c.form[k],k)}
+func(c *call)choice(k string,choices ...string)string{v:=c.text(k,40,true);require(slices.Contains(choices,v),422,k);return v}
+func(c *call)id()int64{n,e:=strconv.ParseInt(c.r.PathValue("id"),10,64);require(e==nil&&n>0,404,"یافت نشد");return n}
+func nullable(s string)any{if s==""{return nil};return s}
+func(c *call)newSession(uid any,kind string,days int)string{
+ t:=token();csrf:=token();until:=time.Now().Add(time.Duration(days)*24*time.Hour)
+ c.exec("INSERT INTO go_sessions(digest,user_id,kind,csrf,expires) VALUES(?,?,?,?,?)",digest(t),uid,kind,csrf,until.Unix())
+ if kind=="web"{http.SetCookie(c.w,&http.Cookie{Name:"noviman_session",Value:t,Path:"/",HttpOnly:true,Secure:c.s.Config.Production||c.r.TLS!=nil,SameSite:http.SameSiteLaxMode,Expires:until});c.session=Row{"digest":digest(t),"csrf":csrf}};return t
+}
+func(c *call)loadSession(){
+ raw,kind:="","web"
+ if c.api{kind="device";h:=c.r.Header.Get("Authorization");if h==""{return};var ok bool;raw,ok=strings.CutPrefix(h,"Bearer ");require(ok&&raw!="",401,"نشست نامعتبر")}else if cookie,e:=c.r.Cookie("noviman_session");e==nil{raw=cookie.Value}
+ if len(raw)==64{c.session=c.find("SELECT digest,user_id,csrf,bookmark,bookmark_until FROM go_sessions WHERE digest=? AND kind=? AND expires>?",digest(raw),kind,time.Now().Unix())}
+ if c.session==nil{if c.api{panic(failure{401,"نشست نامعتبر"})};c.newSession(nil,"web",1);return}
+ c.uid=num(c.session["user_id"]);if c.uid!=0{c.user=c.one("SELECT id,username,email,role,email_verified_at,phone,preferences FROM users WHERE id=?",c.uid)}
+}
+func(c *call)render(m Row){
+ m["csrf"]=c.session["csrf"];m["user"]=c.user;m["view"]=c.name;m["path"]=c.r.URL.Path;m["query"]=c.r.URL.Query()
+ p:=c.pageNumber();u:=*c.r.URL;q:=u.Query();q.Set("page",strconv.Itoa(p+1));u.RawQuery=q.Encode();m["next"]=u.RequestURI();if p>1{q.Set("page",strconv.Itoa(p-1));u.RawQuery=q.Encode();m["prev"]=u.RequestURI()}
+ var b bytes.Buffer;check(c.s.views.ExecuteTemplate(&b,"layout",m));c.w.Header().Set("Content-Type","text/html; charset=utf-8");c.w.WriteHeader(c.status);_,_=b.WriteTo(c.w)
+}
+func(c *call)pageNumber()int{v:=c.r.URL.Query().Get("page");if v==""{return 1};return int(integer(v,"page",1,10000000))}
+func(c *call)page(stmt string,args []any,size int)Row{args=append(args,size+1,(c.pageNumber()-1)*size);rs:=c.rows(stmt+" LIMIT ? OFFSET ?",args...);more:=len(rs)>size;if more{rs=rs[:size]};return Row{"data":rs,"more":more}}
+func jsonString(v any)string{b,e:=json.Marshal(v);check(e);return string(b)}
+func jsonMap(v any)Row{m:=Row{};if str(v)!=""{d:=json.NewDecoder(strings.NewReader(str(v)));d.UseNumber();check(d.Decode(&m))};return m}
