@@ -1,0 +1,7 @@
+{{define "layout"}}<!doctype html>
+<html dir="rtl" lang="fa"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="{{.csrf}}"><title>{{with .title}}{{.}} · {{end}}نویمَن</title><link rel="stylesheet" href="/assets/site.css"><script defer src="/assets/reader.js"></script></head>
+<body><a class="skip" href="#main">رفتن به محتوا</a><header><nav><a class="brand" href="/">نویمَن</a><a href="/browse">مرور رمان‌ها</a><a href="/rankings">رتبه‌بندی</a><a href="/translators">مترجمان</a><a href="/store">فروشگاه</a>{{if .user}}<a href="/reading-list">فهرست مطالعه</a><a href="/account">{{.user.username}}</a>{{else}}<a href="/login">ورود</a>{{end}}</nav></header>
+<main id="main">{{if .message}}<h1>{{.title}}</h1><p>{{.message}}</p>{{else}}{{template "screens" .}}{{end}}
+<nav class="pager">{{with .prev}}<a href="{{.}}">صفحهٔ قبل</a>{{end}}{{if .more}}<a href="{{.next}}">صفحهٔ بعد</a>{{end}}</nav></main>
+<footer><a href="/pages/about">دربارهٔ نویمَن</a><a href="/pages/rules">قوانین</a><a href="/pages/privacy">حریم خصوصی</a><a href="/pages/faq">پرسش‌های متداول</a><a href="/tickets">پشتیبانی</a></footer></body></html>{{end}}
+{{define "csrf"}}<input type="hidden" name="_token" value="{{.csrf}}">{{end}}
