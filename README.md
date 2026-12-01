@@ -54,10 +54,19 @@ export NOVIMAN_DSN='noviman:your-local-password@tcp(127.0.0.1:3306)/noviman'
 
 The server reads process environment variables. Keep the data directory outside the public document root. In the preview, verification and recovery messages are written to private files in `NOVIMAN_DATA/mail/`. Open the link in the latest message addressed to the account. External email delivery requires a mail transport.
 
-For Nginx connecting to Noviman on `127.0.0.1`, set `NOVIMAN_TRUSTED_PROXIES=127.0.0.1` in the Go service environment. Add this directive to the Nginx location that proxies to Noviman.
+## Deploy public access for the website and APK
 
-```nginx
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+The Android preview connects to `https://medisonjan.ir/api/v1/`. Guests can open the website, browse the catalog and read free translations. Account, staff and purchased-content access is enforced by Go. On a VPS that has previously served the password-protected review site, the Nginx virtual host also needs the change below. Replacing the Go binary alone leaves Nginx’s existing configuration active.
+
+1. In the Go service environment set `NOVIMAN_ENV=production`, `NOVIMAN_ORIGIN=https://medisonjan.ir` and `NOVIMAN_TRUSTED_PROXIES=127.0.0.1` for a local Nginx proxy. The supplied location targets `NOVIMAN_LISTEN=127.0.0.1:8000`. Match the upstream port to your existing Go service. Rotate or retire any shared demo logins before opening a seeded deployment.
+2. From the checkout, install the supplied location with `sudo install -m 0644 deploy/nginx/noviman-location.conf /etc/nginx/snippets/noviman-location.conf`. In the existing HTTPS `server` for `medisonjan.ir`, replace the application’s old `location /` with `include /etc/nginx/snippets/noviman-location.conf;`. Remove the old review `auth_basic` and `auth_basic_user_file` directives from this virtual host and any more-specific Noviman application locations. Preserve the site's TLS certificates, ACME configuration and other virtual hosts. The snippet explicitly cancels an inherited Basic challenge and forwards Android bearer credentials.
+3. Check and activate the configuration with `sudo nginx -t && sudo systemctl reload nginx`. Deploy and restart the Go service with its existing data directory and database.
+4. Check the public site and catalog from outside the VPS. The first two requests below should return 200, with JSON for the catalog. The account endpoint should return a JSON 401 for this signed-out request. A Basic challenge identifies a review rule still active on a proxy.
+
+```sh
+curl -sS -o /dev/null -w '%{http_code}\n' https://medisonjan.ir/
+curl -fsS 'https://medisonjan.ir/api/v1/novels?page=1'
+curl -si https://medisonjan.ir/api/v1/account
 ```
 
 List only addresses reserved for your forwarding proxies. Noviman starts with its TCP peer and follows `X-Forwarded-For` from right to left while each hop is trusted. The first address outside the list gets the quota. This can be a reader or an unlisted proxy. A missing or malformed hop leaves the last verified address in use. If a CDN sits in front of Nginx, include its documented proxy ranges only when it sets or appends the actual connecting client IP. Otherwise, requests through the same CDN edge share a limit.
@@ -66,7 +75,7 @@ For an IPv4 proxy range, `192.0.2.0/24` and its IPv4-mapped IPv6 equivalent `::f
 
 ## Existing website and Android installations
 
-The Go backend follows the existing domain schema and versioned API. Novel, canonical chapter, translation, group, user and entitlement IDs retain their original meanings. [Website source](https://github.com/The-Specter-X/noviman/tree/b902ecd32c883a8a98310c504bcbd36c079f93ab) · [Android API contract](https://github.com/The-Specter-X/noviman-app/blob/ecda743df65f230a12176bc0672dd09b880751e5/server/API.md)
+The Go backend follows the existing domain schema and versioned API. Novel, canonical chapter, translation, group, user and entitlement IDs retain their original meanings. [Website source](https://github.com/The-Specter-X/noviman/tree/b902ecd32c883a8a98310c504bcbd36c079f93ab) · [Android reader](https://github.com/The-Specter-X/noviman-app) · [Go routes](internal/noviman/routes.go)
 
 1. Start with a copy of the existing Noviman database after applying its Laravel migrations, including the bundled mobile migration. Use the same database engine. Keep the original application and a backup available for rollback.
 2. Copy the contents of Laravel’s `storage/app/public/` into `NOVIMAN_DATA/public/` and `storage/app/private/` into `NOVIMAN_DATA/private/`. Preserve relative paths.
