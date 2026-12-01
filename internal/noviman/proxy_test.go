@@ -51,9 +51,22 @@ func TestTrustedProxyConfiguration(t *testing.T) {
 	if err != nil || len(proxies) != 0 {
 		t.Fatalf("empty configuration returned %v, %v", proxies, err)
 	}
-	for _, value := range []string{"localhost", "127.0.0.1,", "192.0.2.0/33"} {
+	for _, value := range []string{"localhost", "127.0.0.1,", "192.0.2.0/33", "::ffff:192.0.2.7/95", "::ffff:192.0.2.7/24"} {
 		if _, err := ParseTrustedProxies(value); err == nil {
 			t.Errorf("accepted invalid proxy setting %q", value)
+		}
+	}
+}
+
+func TestMappedProxyPrefixes(t *testing.T) {
+	for _, tt := range []struct{ setting, want string }{
+		{"::ffff:192.0.2.7", "192.0.2.7/32"},
+		{"::ffff:192.0.2.7/120", "192.0.2.0/24"},
+		{"::ffff:0:0/96", "0.0.0.0/0"},
+	} {
+		proxies, err := ParseTrustedProxies(tt.setting)
+		if err != nil || len(proxies) != 1 || proxies[0].String() != tt.want {
+			t.Errorf("ParseTrustedProxies(%q) = %v, %v; want %s", tt.setting, proxies, err, tt.want)
 		}
 	}
 }

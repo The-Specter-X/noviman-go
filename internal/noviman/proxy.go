@@ -26,11 +26,14 @@ func ParseTrustedProxies(value string) (TrustedProxies, error) {
 			}
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		prefix = prefix.Masked()
 		if addr := prefix.Addr(); addr.Is4In6() {
-			prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+			const mappedPrefixBits = 96
+			if prefix.Bits() < mappedPrefixBits {
+				return nil, fmt.Errorf("IPv4-mapped proxy CIDR %q must have a prefix length of at least %d", entry, mappedPrefixBits)
+			}
+			prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-mappedPrefixBits)
 		}
-		proxies = append(proxies, prefix)
+		proxies = append(proxies, prefix.Masked())
 	}
 	return proxies, nil
 }

@@ -60,7 +60,9 @@ For Nginx connecting to Noviman on `127.0.0.1`, set `NOVIMAN_TRUSTED_PROXIES=127
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
-List only addresses reserved for your forwarding proxies. Noviman starts with its TCP peer and follows `X-Forwarded-For` from right to left while each hop is trusted. The first untrusted IP identifies the client. A missing or malformed hop leaves the last verified address in use. If a CDN sits in front of Nginx, include its documented proxy ranges only when it sets or appends the actual connecting client IP. Otherwise, requests through the same CDN edge share a limit.
+List only addresses reserved for your forwarding proxies. Noviman starts with its TCP peer and follows `X-Forwarded-For` from right to left while each hop is trusted. The first address outside the list gets the quota. This can be a reader or an unlisted proxy. A missing or malformed hop leaves the last verified address in use. If a CDN sits in front of Nginx, include its documented proxy ranges only when it sets or appends the actual connecting client IP. Otherwise, requests through the same CDN edge share a limit.
+
+For an IPv4 proxy range, `192.0.2.0/24` and its IPv4-mapped IPv6 equivalent `::ffff:192.0.2.0/120` select the same addresses.
 
 ## Existing website and Android installations
 
@@ -70,7 +72,7 @@ The Go backend follows the existing domain schema and versioned API. Novel, cano
 2. Copy the contents of Laravel’s `storage/app/public/` into `NOVIMAN_DATA/public/` and `storage/app/private/` into `NOVIMAN_DATA/private/`. Preserve relative paths.
 3. Point the Go server at the copy and run `./noviman migrate`. It adopts the domain tables and adds its own session, single-use email-link, and migration records. Keep the existing origin to preserve novel, chapter, translator, ticket and cover URLs.
 4. Sign in again on the web and Android with the existing username or email and password. Laravel bcrypt hashes are supported. Laravel cookies, Sanctum tokens, and old verification/reset links expire at cutover from the user’s perspective. Request fresh links from Go. Check representative accounts, entitlements, progress and media before switching traffic. Use a single active backend for writes at cutover.
-5. Migration preserves the password hashes of imported demo accounts. Before opening a migrated preview to public traffic, rotate the shared passwords or retire those logins. Include both reader and staff accounts.
+5. Migration preserves the password hashes of imported demo accounts. Before opening a migrated preview to public traffic, rotate the shared passwords or retire those logins. The Laravel and Go demo seeders each create three named accounts and 36 additional sample readers.
 
 For an Android debug build configured for loopback, run `adb reverse tcp:8000 tcp:8000` on the USB-connected host. Android bearer tokens last 30 days. Logout revokes the device token, and password changes invalidate all of the account’s Go sessions.
 
