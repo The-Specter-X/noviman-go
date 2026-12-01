@@ -38,7 +38,18 @@ func run() error {
 	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && (u.Scheme != "http" || prod)) {
 		return errors.New("invalid NOVIMAN_ORIGIN (production requires HTTPS)")
 	}
-	s, e := noviman.Open(noviman.Config{Driver: os.Getenv("NOVIMAN_DB"), DSN: os.Getenv("NOVIMAN_DSN"), DataDir: env("NOVIMAN_DATA", "var"), Origin: origin, Production: prod})
+	proxies, e := noviman.ParseTrustedProxies(os.Getenv("NOVIMAN_TRUSTED_PROXIES"))
+	if e != nil {
+		return fmt.Errorf("NOVIMAN_TRUSTED_PROXIES: %w", e)
+	}
+	s, e := noviman.Open(noviman.Config{
+		Driver:         os.Getenv("NOVIMAN_DB"),
+		DSN:            os.Getenv("NOVIMAN_DSN"),
+		DataDir:        env("NOVIMAN_DATA", "var"),
+		Origin:         origin,
+		Production:     prod,
+		TrustedProxies: proxies,
+	})
 	if e != nil {
 		return e
 	}

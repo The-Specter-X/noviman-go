@@ -22,6 +22,7 @@ var baseline string
 type Config struct {
 	Driver, DSN, DataDir, Origin string
 	Production                   bool
+	TrustedProxies               TrustedProxies
 }
 type Store struct {
 	DB     *sql.DB

@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"log"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -131,9 +130,8 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 				}
 			}
 		}()
-		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if limit > 0 {
-			s.rate(name+"/"+ip, limit)
+			s.rate(name+"/"+s.Config.TrustedProxies.clientIP(r), limit)
 		}
 		c.loadSession()
 		if access != "public" && c.uid == 0 {
