@@ -209,7 +209,11 @@ func tickets(c *call) any {
 			}
 			return p
 		}
-		p := c.page("SELECT u.username AS author,m.body FROM ticket_messages m JOIN users u ON u.id=m.user_id WHERE ticket_id=? ORDER BY m.id", []any{c.id()}, 30)
+		order := "ASC"
+		if c.api && c.r.URL.Query().Get("order") == "newest" {
+			order = "DESC"
+		}
+		p := c.page("SELECT u.username AS author,m.body FROM ticket_messages m JOIN users u ON u.id=m.user_id WHERE ticket_id=? ORDER BY m.id "+order, []any{c.id()}, 30)
 		if !c.api {
 			p["ticket"] = t
 		}
@@ -217,8 +221,8 @@ func tickets(c *call) any {
 	}
 	body := c.text("body", 10000, true)
 	var ref string
+	var id int64
 	c.atomic(func() {
-		var id int64
 		if t == nil {
 			ref = "NV-" + token()[:12]
 			id = c.insert("INSERT INTO tickets(reference,subject,user_id,created_at,updated_at) VALUES(?,?,?,?,?)", ref, c.text("subject", 150, true), c.uid, now(), now())
@@ -244,6 +248,14 @@ func tickets(c *call) any {
 	})
 	if !c.api {
 		return redirect("/tickets/" + ref)
+	}
+	if t == nil && c.r.Header.Get("Prefer") == "return=representation" {
+		row := c.one("SELECT id,reference,subject,status FROM tickets WHERE id=? AND user_id=?", id, c.uid)
+		row["status"] = ticketStates[str(row["status"])]
+		c.status = 201
+		c.w.Header().Set("Preference-Applied", "return=representation")
+		c.w.Header().Set("Location", fmt.Sprintf("/api/v1/tickets/%d", id))
+		return row
 	}
 	return nil
 }

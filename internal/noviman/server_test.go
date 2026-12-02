@@ -190,6 +190,49 @@ func TestPlatform(t *testing.T) {
 			t.Fatal(w)
 		}
 	})
+	t.Run("translation discussion follows the reader entitlement", func(t *testing.T) {
+		path := fmt.Sprintf("novels/1/discussion?translation=%d", paid)
+		guest.api(t, "GET", path, nil, 403)
+		other.api(t, "GET", path, nil, 403)
+		reader.api(t, "GET", path, nil, 200)
+		reader.api(t, "GET", fmt.Sprintf("novels/1/discussion?translation=%d", locked), nil, 403)
+		guest.api(t, "GET", fmt.Sprintf("novels/1/discussion?translation=%d", free), nil, 200)
+		body := Row{"kind": "comment", "body": "chapter comment", "translation_id": paid}
+		other.api(t, "POST", "novels/1/discussion", body, 403)
+		reader.api(t, "POST", "novels/1/discussion", body, 204)
+		id := one("SELECT id FROM comments WHERE body='chapter comment' AND translation_id=?", paid)
+		replies := fmt.Sprintf("comments/%d/replies", id)
+		other.api(t, "GET", replies, nil, 403)
+		reader.api(t, "GET", replies, nil, 200)
+		other.api(t, "POST", fmt.Sprintf("comments/%d/vote", id), Row{"value": 1}, 403)
+		other.api(t, "POST", fmt.Sprintf("comments/%d/report", id), Row{"reason": "report"}, 403)
+		body["parent_id"] = id
+		other.api(t, "POST", "novels/1/discussion", body, 403)
+
+		art := "comments/discussion-test.webp"
+		q.exec("UPDATE comments SET image=? WHERE id=?", art, id)
+		dir := filepath.Join(s.Config.DataDir, "public", "comments")
+		if e := os.MkdirAll(dir, 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(filepath.Join(s.Config.DataDir, "public", art), []byte("test image"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		list := reader.api(t, "GET", path, nil, 200)
+		if !strings.Contains(jsonString(list), "/api/v1/media/"+art) {
+			t.Fatal("missing authenticated attachment URL")
+		}
+		status(t, reader.do("GET", "/api/v1/media/"+art, "", nil), 200)
+		status(t, other.do("GET", "/api/v1/media/"+art, "", nil), 403)
+		status(t, guest.do("GET", "/storage/"+art, "", nil), 403)
+		guest.get(t, fmt.Sprintf("/comments/%d", id), 403)
+		tg := q.one("SELECT chapter_id,group_id FROM translations WHERE id=?", paid)
+		page := guest.get(t, fmt.Sprintf("%s/chapter/%v?group=%v", slug, tg["chapter_id"], tg["group_id"]), 200)
+		if strings.Contains(page, "id=\"discussion\"") || !strings.Contains(page, "این ترجمه قفل است") {
+			t.Fatal("locked web chapter must show the purchase panel without comments")
+		}
+		other.api(t, "POST", "reactions", Row{"type": "chapter", "target": tg["chapter_id"], "translation_id": paid, "emoji": "love"}, 403)
+	})
 	t.Run("two-device progress conflict", func(t *testing.T) {
 		uri := fmt.Sprintf("translations/%d/position", free)
 		payload := Row{"base": 0, "revision": 1, "offset": 8, "paragraph": 0, "column": 8, "fraction": 0.25, "furthest": 25, "complete": false}
@@ -231,6 +274,31 @@ func TestPlatform(t *testing.T) {
 		reader.api(t, "PUT", "groups/1/follow", Row{"active": true}, 204)
 		reader.api(t, "POST", "tickets", Row{"subject": "request", "body": "private question"}, 204)
 		id := one("SELECT id FROM tickets WHERE subject='request'")
+		request := httptest.NewRequest("POST", "/api/v1/tickets", strings.NewReader(`{"subject":"mobile ticket","body":"from the app"}`))
+		request.Header.Set("Authorization", "Bearer "+reader.token)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Prefer", "return=representation")
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, request)
+		status(t, w, 201)
+		var created Row
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		ref := str(created["reference"])
+		if num(created["id"]) < 1 || ref == "" || created["status"] != ticketStates["open"] {
+			t.Fatal(created)
+		}
+		list := reader.api(t, "GET", "tickets", nil, 200)
+		if list["data"].([]any)[0].(map[string]any)["reference"] != ref || strings.Contains(jsonString(other.api(t, "GET", "tickets", nil, 200)), ref) {
+			t.Fatal("new ticket must lead its owner's list")
+		}
+		thread := fmt.Sprintf("tickets/%d", num(created["id"]))
+		reader.api(t, "POST", thread, Row{"body": "latest message"}, 204)
+		messages := reader.api(t, "GET", thread+"?order=newest", nil, 200)
+		if messages["data"].([]any)[0].(map[string]any)["body"] != "latest message" {
+			t.Fatal(messages)
+		}
 		other.api(t, "GET", fmt.Sprintf("tickets/%d", id), nil, 404)
 		reader.api(t, "POST", fmt.Sprintf("tickets/%d", id), Row{"body": "follow-up", "status": "closed"}, 204)
 		for _, text := range []string{"review-1", "review-2"} {

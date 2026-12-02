@@ -42,7 +42,10 @@ func webRemove(c *call) any {
 }
 func commentImage(c *call) any {
 	f := "comments/" + c.r.PathValue("file")
-	c.one("SELECT co.id FROM comments co JOIN novels n ON n.id=co.novel_id WHERE "+visibleComment+" AND co.image=? LIMIT 1", f)
+	r := c.one("SELECT co.translation_id FROM comments co JOIN novels n ON n.id=co.novel_id WHERE "+visibleComment+" AND co.image=? LIMIT 1", f)
+	if r["translation_id"] != nil {
+		c.admission(num(r["translation_id"]))
+	}
 	return c.media("public", f)
 }
 func storePage(c *call) any {
@@ -193,8 +196,10 @@ func webChapter(c *call) any {
 			p[side] = chapterURL(n, adj["id"], t["group_id"])
 		}
 	}
-	c.r.SetPathValue("id", str(n["id"]))
-	c.webDiscussion(p)
+	if p["allowed"] == true {
+		c.r.SetPathValue("id", str(n["id"]))
+		c.webDiscussion(p)
+	}
 	return p
 }
 func (c *call) webDiscussion(p Row) {

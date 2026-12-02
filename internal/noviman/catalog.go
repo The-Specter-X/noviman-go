@@ -216,7 +216,7 @@ func (c *call) variantList(chs []Row, sort string) []Row {
 	return rows
 }
 func (c *call) admission(id int64) Row {
-	r := c.one("SELECT t.id,t.title,t.version,t.coin_price,ch.novel_id,EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.translation_id=t.id) AS owned"+variants+" AND t.id=?", c.uid, id)
+	r := c.one("SELECT t.id,t.title,t.version,t.coin_price,ch.id AS chapter_id,ch.novel_id,EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.translation_id=t.id) AS owned"+variants+" AND t.id=?", c.uid, id)
 	require(num(r["coin_price"]) == 0 || flag(r["owned"]), 403, "این ترجمه قفل است")
 	return r
 }

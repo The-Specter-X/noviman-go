@@ -29,6 +29,7 @@ func (s *Server) apiRoutes() {
 	s.route("GET /api/v1/translations/{id}/position", "api.GET.translations/{id}/position", "user", 120, position)
 	s.route("PUT /api/v1/translations/{id}/position", "api.PUT.translations/{id}/position", "user", 120, position)
 	s.route("GET /api/v1/novels/{id}/discussion", "api.GET.novels/{id}/discussion", "public", 120, discussion)
+	s.route("GET /api/v1/media/comments/{file}", "api.GET.commentImage", "public", 120, commentImage)
 	s.route("GET /api/v1/comments/{id}/replies", "api.GET.comments/{id}/replies", "public", 120, replies)
 	s.route("POST /api/v1/novels/{id}/discussion", "api.POST.novels/{id}/discussion", "verified", 12, postComment)
 	s.route("POST /api/v1/novels/{id}/rating", "api.POST.novels/{id}/rating", "verified", 30, rateNovel)

@@ -10,12 +10,27 @@ import (
 const commentFields = "SELECT co.id,co.user_id,co.novel_id,co.translation_id,co.parent_id,co.kind,u.username AS author,co.body,co.spoiler,co.image,(SELECT COUNT(*) FROM comment_votes WHERE comment_id=co.id AND value=1) AS likes,(SELECT COUNT(*) FROM comment_votes WHERE comment_id=co.id AND value=-1) AS dislikes,(SELECT COUNT(*) FROM comments WHERE parent_id=co.id AND hidden_at IS NULL) AS replies FROM comments co JOIN users u ON u.id=co.user_id JOIN novels n ON n.id=co.novel_id WHERE "
 const visibleComment = publicNovel + " AND co.hidden_at IS NULL AND (co.parent_id IS NULL OR EXISTS(SELECT 1 FROM comments parent WHERE parent.id=co.parent_id AND parent.hidden_at IS NULL)) AND (co.translation_id IS NULL OR EXISTS(SELECT 1 FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE t.id=co.translation_id AND ch.novel_id=co.novel_id AND " + published + "))"
 
-func (c *call) comment(id any) Row { return c.one(commentFields+visibleComment+" AND co.id=?", id) }
-func presentComments(rows []Row) {
+func (c *call) comment(id any) Row {
+	r := c.one(commentFields+visibleComment+" AND co.id=?", id)
+	if r["translation_id"] != nil {
+		c.admission(num(r["translation_id"]))
+	}
+	return r
+}
+func (c *call) discussionTranslation(novel int64, id any) Row {
+	r := c.admission(integer(id, "translation", 1, 1<<60))
+	require(num(r["novel_id"]) == novel, 404, "یافت نشد")
+	return r
+}
+func (c *call) presentComments(rows []Row) {
 	for _, r := range rows {
 		r["spoiler"] = flag(r["spoiler"])
 		if r["image"] != nil {
-			r["image"] = "/storage/" + str(r["image"])
+			prefix := "/storage/"
+			if c.api && r["translation_id"] != nil {
+				prefix = "/api/v1/media/"
+			}
+			r["image"] = prefix + str(r["image"])
 		}
 	}
 }
@@ -28,11 +43,11 @@ func discussion(c *call) any {
 	target := n
 	q := c.r.URL.Query()
 	if t := q.Get("translation"); t != "" {
-		ch := c.one("SELECT ch.id"+variants+" AND t.id=? AND n.id=?", t, n)
+		translation := c.discussionTranslation(n, t)
 		scope = " AND co.translation_id=?"
 		args = append(args, t)
 		typ = "chapter"
-		target = num(ch["id"])
+		target = num(translation["chapter_id"])
 	}
 	kind := "comment"
 	if typ == "novel" && q.Get("tab") == "reviews" {
@@ -44,7 +59,7 @@ func discussion(c *call) any {
 		order = "likes DESC,co.created_at DESC,co.id DESC"
 	}
 	p := c.page(commentFields+visibleComment+" AND co.novel_id=?"+scope+" AND co.kind=? AND co.parent_id IS NULL ORDER BY "+order, args, 20)
-	presentComments(p["data"].([]Row))
+	c.presentComments(p["data"].([]Row))
 	counts := Row{}
 	for _, r := range c.rows("SELECT emoji,COUNT(*) AS total FROM reactions WHERE target_type=? AND target_id=? GROUP BY emoji", typ, target) {
 		counts[str(r["emoji"])] = r["total"]
@@ -58,9 +73,9 @@ func discussion(c *call) any {
 func replies(c *call) any {
 	root := c.comment(c.id())
 	p := c.page(commentFields+visibleComment+" AND co.parent_id=? ORDER BY co.created_at,co.id", []any{c.id()}, 20)
-	presentComments(p["data"].([]Row))
+	c.presentComments(p["data"].([]Row))
 	if !c.api {
-		presentComments([]Row{root})
+		c.presentComments([]Row{root})
 		p["root"] = root
 		p["novelSlug"] = c.one("SELECT slug FROM novels WHERE id=?", root["novel_id"])["slug"]
 	}
@@ -88,7 +103,13 @@ func react(c *call) any {
 	if typ == "novel" {
 		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", target)
 	} else {
-		c.one("SELECT ch.id"+variants+" AND ch.id=? LIMIT 1", target)
+		if v := c.form["translation_id"]; v != nil {
+			t := c.admission(integer(v, "translation_id", 1, 1<<60))
+			require(num(t["chapter_id"]) == target, 422, "target")
+		} else {
+			// Older clients send only a chapter ID for the shared chapter reaction.
+			c.one("SELECT ch.id"+variants+" AND ch.id=? AND (t.coin_price=0 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?)) LIMIT 1", target, c.uid)
+		}
 	}
 	c.atomic(func() {
 		c.lockUser(c.uid)
@@ -129,7 +150,7 @@ func postComment(c *call) any {
 		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", n)
 		var translation, parent any
 		if v := c.form["translation_id"]; str(v) != "" {
-			translation = c.one("SELECT t.id"+variants+" AND t.id=? AND n.id=?", v, n)["id"]
+			translation = c.discussionTranslation(n, v)["id"]
 		}
 		if v := c.form["parent_id"]; str(v) != "" {
 			r := c.comment(v)
