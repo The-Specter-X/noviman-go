@@ -67,6 +67,7 @@ func snapshot(p Row) Row {
 	}
 	return r
 }
+
 // Old clients and web progress have only a whole-second timestamp.
 func openedMillis(p Row) int64 {
 	stamp, _ := time.Parse(time.DateTime, str(p["opened_at"]))
