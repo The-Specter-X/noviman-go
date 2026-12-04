@@ -114,7 +114,7 @@ func register(c *call) any {
 	return out
 }
 func account(c *call) any {
-	return Row{"id": c.uid, "username": c.user["username"], "email": c.user["email"], "phone": c.user["phone"], "verified": c.user["email_verified_at"] != nil, "balance": c.balance()}
+	return Row{"id": c.uid, "username": c.user["username"], "email": c.user["email"], "phone": c.user["phone"], "pending_email": c.user["pending_email"], "verified": c.user["email_verified_at"] != nil, "balance": c.balance()}
 }
 func (c *call) issueLink(uid int64, email, kind string) {
 	t := token()
@@ -167,7 +167,6 @@ func (c *call) replacePassword(uid int64, hash string) {
 }
 func updateAccount(c *call) any {
 	action := c.choice("action", "phone", "password", "email")
-	require(!c.api || action != "email", 422, "action")
 	p := c.text("current_password", 128, true)
 	c.atomic(func() {
 		c.lockUser(c.uid)
@@ -182,6 +181,7 @@ func updateAccount(c *call) any {
 			c.replacePassword(c.uid, c.newPassword())
 		case "email":
 			email := c.email()
+			require(email != c.user["email"], 422, "ایمیل جدید با نشانی فعلی یکسان است")
 			require(c.find("SELECT id FROM users WHERE email=? AND id<>?", email, c.uid) == nil, 422, "email")
 			c.exec("UPDATE users SET pending_email=? WHERE id=?", email, c.uid)
 			c.issueLink(c.uid, email, "email")
@@ -204,6 +204,15 @@ func (c *call) consumeLink(t, kind string, fn func(Row)) {
 		fn(r)
 	})
 }
+func emailChangePage(c *call) any {
+	t := c.r.PathValue("token")
+	require(len(t) == 64, 422, "پیوند نامعتبر است")
+	link := c.find("SELECT user_id FROM go_mail_links WHERE digest=? AND kind='email' AND expires>?", digest(t), time.Now().Unix())
+	require(link != nil, 422, "پیوند نامعتبر یا منقضی شده است")
+	require(c.uid == 0 || c.uid == num(link["user_id"]), 403, "حساب اشتباه است")
+	c.w.Header().Set("Referrer-Policy", "no-referrer")
+	return Row{"title": "تأیید نشانی ایمیل جدید"}
+}
 func confirmEmail(c *call) any {
 	kind := "verify"
 	if strings.HasPrefix(c.r.URL.Path, "/account/") {
@@ -211,7 +220,7 @@ func confirmEmail(c *call) any {
 	}
 	c.consumeLink(c.r.PathValue("token"), kind, func(link Row) {
 		uid := num(link["user_id"])
-		require(c.uid == uid || kind == "verify" && c.uid == 0, 403, "حساب اشتباه است")
+		require(c.uid == uid || c.uid == 0, 403, "حساب اشتباه است")
 		u := c.one("SELECT email,pending_email FROM users WHERE id=?", uid)
 		if kind == "email" {
 			require(u["pending_email"] == link["email"], 422, "ایمیل نامعتبر")
@@ -221,6 +230,9 @@ func confirmEmail(c *call) any {
 			c.exec("UPDATE users SET email_verified_at=? WHERE id=?", now(), uid)
 		}
 	})
+	if c.uid == 0 {
+		return Row{"title": "ایمیل تأیید شد", "message": "نشانی ایمیل تأیید شد. می‌توانید به برنامه برگردید."}
+	}
 	return redirect("/account")
 }
 func resetPassword(c *call) any {

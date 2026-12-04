@@ -35,8 +35,8 @@ func bookmark(c *call) any {
 	c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", n)
 	if c.r.Method == "GET" {
 		b := c.find("SELECT active,group_id FROM bookmarks WHERE user_id=? AND novel_id=?", c.uid, n)
-		last := c.find("SELECT t.id FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.user_id=? AND ch.novel_id=? AND "+published+" AND p.opened_at IS NOT NULL ORDER BY p.opened_at DESC,p.id DESC LIMIT 1", c.uid, n)
-		return Row{"active": flag(b["active"]), "group_id": b["group_id"], "last_translation": last["id"]}
+		last := c.find("SELECT t.id,p.opened_at,p.mobile_anchor FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.user_id=? AND ch.novel_id=? AND "+published+" AND p.opened_at IS NOT NULL ORDER BY p.opened_at DESC,CAST(COALESCE(JSON_EXTRACT(p.mobile_anchor,'$.opened_ms'),0) AS DECIMAL(18,0)) DESC,p.id DESC LIMIT 1", c.uid, n)
+		return Row{"active": flag(b["active"]), "group_id": b["group_id"], "last_translation": last["id"], "last_opened_ms": openedMillis(last)}
 	}
 	var out Row
 	c.atomic(func() { c.lockUser(c.uid); out = c.writeBookmark(n, c.form) })
@@ -67,6 +67,15 @@ func snapshot(p Row) Row {
 	}
 	return r
 }
+// Old clients and web progress have only a whole-second timestamp.
+func openedMillis(p Row) int64 {
+	stamp, _ := time.Parse(time.DateTime, str(p["opened_at"]))
+	ms := num(jsonMap(p["mobile_anchor"])["opened_ms"])
+	if !stamp.IsZero() {
+		ms = max(ms, stamp.UnixMilli())
+	}
+	return ms
+}
 func position(c *call) any {
 	var out Row
 	c.atomic(func() {
@@ -75,7 +84,7 @@ func position(c *call) any {
 			c.lockUser(c.uid)
 		}
 		c.admission(id)
-		sql := "SELECT id,percent,completed_at,mobile_version,mobile_anchor FROM reading_progress WHERE user_id=? AND translation_id=?"
+		sql := "SELECT id,percent,completed_at,opened_at,mobile_version,mobile_anchor FROM reading_progress WHERE user_id=? AND translation_id=?"
 		p := c.find(sql, c.uid, id)
 		if c.r.Method == "GET" {
 			out = snapshot(p)
@@ -112,9 +121,19 @@ func position(c *call) any {
 				anchor["paragraph"] = c.int("paragraph", 0, math.MaxInt32)
 				anchor["column"] = c.int("column", 0, math.MaxInt32)
 			}
+			ms := time.Now().UnixMilli()
+			if c.form["opened_ms"] != nil {
+				ms = min(ms, c.int("opened_ms", 1, 1<<53))
+			}
+			ms = max(ms, openedMillis(p))
+			stamp := time.UnixMilli(ms).UTC().Format(time.DateTime)
 			if base == num(p["mobile_version"]) {
-				c.exec("UPDATE reading_progress SET mobile_version=mobile_version+1,mobile_anchor=?,opened_at=? WHERE id=?", jsonString(anchor), now(), p["id"])
+				anchor["opened_ms"] = ms
+				c.exec("UPDATE reading_progress SET mobile_version=mobile_version+1,mobile_anchor=?,opened_at=? WHERE id=?", jsonString(anchor), stamp, p["id"])
 			} else {
+				current := jsonMap(p["mobile_anchor"])
+				current["opened_ms"] = ms
+				c.exec("UPDATE reading_progress SET mobile_anchor=?,opened_at=? WHERE id=?", jsonString(current), stamp, p["id"])
 				c.status = 409
 			}
 		} else {
@@ -214,18 +233,36 @@ func tickets(c *call) any {
 			order = "DESC"
 		}
 		p := c.page("SELECT u.username AS author,m.body FROM ticket_messages m JOIN users u ON u.id=m.user_id WHERE ticket_id=? ORDER BY m.id "+order, []any{c.id()}, 30)
-		if !c.api {
-			p["ticket"] = t
+		if c.api {
+			delete(t, "user_id")
+			t["status"] = ticketStates[str(t["status"])]
 		}
+		p["ticket"] = t
 		return p
 	}
 	body := c.text("body", 10000, true)
 	var ref string
 	var id int64
+	replayed := false
 	c.atomic(func() {
 		if t == nil {
+			subject := c.text("subject", 150, true)
 			ref = "NV-" + token()[:12]
-			id = c.insert("INSERT INTO tickets(reference,subject,user_id,created_at,updated_at) VALUES(?,?,?,?,?)", ref, c.text("subject", 150, true), c.uid, now(), now())
+			if op := str(c.form["operation"]); c.api && op != "" {
+				key, err := uuid.Parse(op)
+				require(err == nil, 422, "operation")
+				// The same account can safely retry after a lost response.
+				c.lockUser(c.uid)
+				ref = "NV-" + digest(fmt.Sprintf("%d/%s", c.uid, key))[:17]
+				if old := c.find("SELECT id,subject FROM tickets WHERE user_id=? AND reference=?", c.uid, ref); old != nil {
+					id = num(old["id"])
+					first := c.one("SELECT body FROM ticket_messages WHERE ticket_id=? ORDER BY id LIMIT 1", id)
+					require(old["subject"] == subject && first["body"] == body, 409, "درخواست قبلاً با اطلاعات دیگری ثبت شده است")
+					replayed = true
+					return
+				}
+			}
+			id = c.insert("INSERT INTO tickets(reference,subject,user_id,created_at,updated_at) VALUES(?,?,?,?,?)", ref, subject, c.uid, now(), now())
 		} else {
 			id = c.id()
 			ref = str(t["reference"])
@@ -249,10 +286,12 @@ func tickets(c *call) any {
 	if !c.api {
 		return redirect("/tickets/" + ref)
 	}
-	if t == nil && c.r.Header.Get("Prefer") == "return=representation" {
+	if t == nil && (c.r.Header.Get("Prefer") == "return=representation" || c.form["operation"] != nil) {
 		row := c.one("SELECT id,reference,subject,status FROM tickets WHERE id=? AND user_id=?", id, c.uid)
 		row["status"] = ticketStates[str(row["status"])]
-		c.status = 201
+		if !replayed {
+			c.status = 201
+		}
 		c.w.Header().Set("Preference-Applied", "return=representation")
 		c.w.Header().Set("Location", fmt.Sprintf("/api/v1/tickets/%d", id))
 		return row

@@ -318,7 +318,7 @@ func (c *call) loadSession() {
 	}
 	c.uid = num(c.session["user_id"])
 	if c.uid != 0 {
-		c.user = c.one("SELECT id,username,email,role,email_verified_at,phone,preferences FROM users WHERE id=?", c.uid)
+		c.user = c.one("SELECT id,username,email,role,email_verified_at,pending_email,phone,preferences FROM users WHERE id=?", c.uid)
 	}
 }
 func (c *call) render(m Row) {

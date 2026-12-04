@@ -265,6 +265,24 @@ func TestPlatform(t *testing.T) {
 		}
 		reader.api(t, "PUT", fmt.Sprintf("translations/%d/position", locked), payload, 403)
 	})
+	t.Run("recent translation follows opening time across delayed uploads", func(t *testing.T) {
+		viewer := device(t, srv, "admin")
+		newer := one("SELECT t.id" + variants + " AND n.slug='city-of-last-stars' AND ch.number=3 AND t.coin_price=0 LIMIT 1")
+		ms := time.Now().Add(-time.Hour).Truncate(time.Second).UnixMilli()
+		for i, id := range []int64{free, newer} {
+			viewer.api(t, "PUT", fmt.Sprintf("translations/%d/position", id), Row{"base": 0, "revision": 1, "offset": 0, "fraction": 0, "furthest": 0, "complete": true, "opened_ms": ms + int64(2-i)}, 200)
+		}
+		if last := viewer.api(t, "GET", "novels/1/bookmark", nil, 200); num(last["last_translation"]) != free || num(last["last_opened_ms"]) != ms+2 {
+			t.Fatal(last)
+		}
+		list := viewer.api(t, "GET", fmt.Sprintf("novels/1/chapters?translation=%d", free), nil, 200)
+		for _, v := range list["data"].([]any) {
+			r := v.(map[string]any)
+			if (num(r["id"]) == free) != (r["read"] == true) {
+				t.Fatal(r)
+			}
+		}
+	})
 	t.Run("bookmarks follows support and moderation", func(t *testing.T) {
 		for _, path := range []string{"account", "owned", "library", "wallet", "inbox", "tickets", "novels/1/bookmark"} {
 			reader.api(t, "GET", path, nil, 200)
@@ -298,6 +316,21 @@ func TestPlatform(t *testing.T) {
 		messages := reader.api(t, "GET", thread+"?order=newest", nil, 200)
 		if messages["data"].([]any)[0].(map[string]any)["body"] != "latest message" {
 			t.Fatal(messages)
+		}
+		if messages["ticket"].(map[string]any)["status"] != ticketStates["in_progress"] {
+			t.Fatal(messages)
+		}
+		draft := Row{"subject": "reconnect", "body": "saved exactly once", "operation": "fc9e1984-62e7-4463-8c28-08cc3ad0c7e2"}
+		first := reader.api(t, "POST", "tickets", draft, 201)
+		again := reader.api(t, "POST", "tickets", draft, 200)
+		if first["id"] != again["id"] || num(q.one("SELECT COUNT(*) AS n FROM ticket_messages WHERE ticket_id=?", first["id"])["n"]) != 1 {
+			t.Fatal(first, again)
+		}
+		draft["body"] = "different"
+		reader.api(t, "POST", "tickets", draft, 409)
+		separate := other.api(t, "POST", "tickets", draft, 201)
+		if separate["reference"] == first["reference"] {
+			t.Fatal("operation shared across accounts")
 		}
 		other.api(t, "GET", fmt.Sprintf("tickets/%d", id), nil, 404)
 		reader.api(t, "POST", fmt.Sprintf("tickets/%d", id), Row{"body": "follow-up", "status": "closed"}, 204)
@@ -468,15 +501,36 @@ func TestPlatform(t *testing.T) {
 		}
 		b := &client{server: srv}
 		verify := link("/verify-email/")
-		b.get(t, verify, 303)
+		b.get(t, verify, 200)
 		b.get(t, verify, 422)
 		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 204)
 		c.api(t, "PUT", "account", Row{"action": "phone", "phone": "+989123456789", "current_password": pass}, 204)
-		c.api(t, "POST", "recovery", Row{"email": "hello@example.test"}, 204)
+		change := Row{"action": "email", "email": "new-address@example.test", "current_password": "incorrect"}
+		c.api(t, "PUT", "account", change, 403)
+		change["current_password"] = pass
+		c.api(t, "PUT", "account", change, 204)
+		pending := c.api(t, "GET", "account", nil, 200)
+		if pending["pending_email"] != change["email"] || pending["email"] != "hello@example.test" {
+			t.Fatal(pending)
+		}
+		confirm := link("/account/confirm-email/")
+		wrong := browser(t, srv, "translator")
+		wrong.form(t, confirm, url.Values{}, 403)
+		b.get(t, confirm, 200)
+		if email := c.api(t, "GET", "account", nil, 200)["email"]; email != pending["email"] {
+			t.Fatal("a link preview changed the email")
+		}
+		b.form(t, confirm, url.Values{}, 200)
+		b.form(t, confirm, url.Values{}, 422)
+		updated := c.api(t, "GET", "account", nil, 200)
+		if updated["email"] != change["email"] || updated["pending_email"] != nil || updated["verified"] != true {
+			t.Fatal(updated)
+		}
+		c.api(t, "POST", "recovery", Row{"email": change["email"]}, 204)
 		reset := link("/reset-password/")
 		u, _ := url.Parse(reset)
 		b.get(t, reset, 200)
-		data := url.Values{"email": {"hello@example.test"}, "token": {filepath.Base(u.Path)}, "password": {"Changed-pass-456"}, "password_confirmation": {"Changed-pass-456"}}
+		data := url.Values{"email": {"new-address@example.test"}, "token": {filepath.Base(u.Path)}, "password": {"Changed-pass-456"}, "password_confirmation": {"Changed-pass-456"}}
 		b.form(t, "/reset-password", data, 303)
 		b.form(t, "/reset-password", data, 422)
 		c.api(t, "GET", "account", nil, 401)

@@ -204,14 +204,16 @@ func (c *call) variantList(chs []Row, sort string) []Row {
 	if len(chs) == 0 {
 		return []Row{}
 	}
-	args := []any{c.uid}
+	args := []any{c.uid, c.uid}
 	for _, ch := range chs {
 		args = append(args, ch["id"])
 	}
-	sql := "SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS `group`,t.group_id,t.title,t.coin_price AS price,EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?) AS owned" + variants + " AND ch.id IN (" + marks(len(chs)) + ") ORDER BY ch.number " + sort + ",g.id"
+	sql := "SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS `group`,t.group_id,t.title,t.coin_price AS price,EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?) AS owned,EXISTS(SELECT 1 FROM reading_progress rp WHERE rp.translation_id=t.id AND rp.user_id=? AND (rp.opened_at IS NOT NULL OR rp.completed_at IS NOT NULL)) AS was_opened" + variants + " AND ch.id IN (" + marks(len(chs)) + ") ORDER BY ch.number " + sort + ",g.id"
 	rows := c.rows(sql, args...)
 	for _, r := range rows {
 		r["owned"] = flag(r["owned"])
+		r["read"] = flag(r["was_opened"])
+		delete(r, "was_opened")
 	}
 	return rows
 }
