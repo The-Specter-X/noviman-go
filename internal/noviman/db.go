@@ -19,6 +19,9 @@ import (
 //go:embed migrations/001.sql
 var baseline string
 
+//go:embed migrations/002.sql
+var readerUpdates string
+
 type Config struct {
 	Driver, DSN, DataDir, Origin string
 	Production                   bool
@@ -206,28 +209,40 @@ func (s *Store) Migrate(ctx context.Context) (err error) {
 		q.q = tx
 	}
 	q.exec("CREATE TABLE IF NOT EXISTS go_migrations (version INTEGER PRIMARY KEY)")
-	if q.find("SELECT version FROM go_migrations WHERE version=1") != nil {
-		return nil
-	}
 	pk, fk := "INTEGER PRIMARY KEY", "INTEGER"
 	if s.Config.Driver == "mysql" {
 		pk, fk = "BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT", "BIGINT UNSIGNED"
 	}
-	schema := strings.NewReplacer("@PK", pk, "@FK", fk, "@TIMES", "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP").Replace(baseline)
-	for _, stmt := range strings.Split(schema, ";") {
-		if strings.TrimSpace(stmt) != "" {
-			q.exec(stmt)
+	dialect := strings.NewReplacer("@PK", pk, "@FK", fk, "@TIMES", "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP")
+	for index, source := range []string{baseline, readerUpdates} {
+		version := index + 1
+		if q.find("SELECT version FROM go_migrations WHERE version=?", version) != nil {
+			continue
+		}
+		for _, stmt := range strings.Split(dialect.Replace(source), ";") {
+			if strings.TrimSpace(stmt) != "" {
+				q.exec(stmt)
+			}
+		}
+		// MariaDB commits DDL implicitly. Record the completed version and its seed data together.
+		if s.Config.Driver == "mysql" {
+			tx, e = conn.BeginTx(ctx, nil)
+			check(e)
+			defer tx.Rollback()
+			q.q = tx
+		}
+		if version == 1 {
+			q.rows("SELECT mobile_anchor,mobile_version FROM reading_progress LIMIT 0")
+			seedDefaults(q)
+		}
+		q.exec("INSERT INTO go_migrations(version) VALUES(?)", version)
+		if s.Config.Driver == "mysql" {
+			check(tx.Commit())
+			q.q = conn
 		}
 	}
-	q.rows("SELECT mobile_anchor,mobile_version FROM reading_progress LIMIT 0")
-	if tx == nil {
-		tx, e = conn.BeginTx(ctx, nil)
-		check(e)
-		defer tx.Rollback()
-		q.q = tx
+	if s.Config.Driver != "mysql" {
+		check(tx.Commit())
 	}
-	seedDefaults(q)
-	q.exec("INSERT INTO go_migrations(version) VALUES(1)")
-	check(tx.Commit())
 	return nil
 }

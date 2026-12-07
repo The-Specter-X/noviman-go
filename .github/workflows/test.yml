@@ -32,7 +32,8 @@ jobs:
         run: |
           go mod verify
           go mod tidy -diff
-          test -z "$(gofmt -l cmd internal)"
+          gofmt -w cmd internal
+          git diff --exit-code -- cmd internal
       - run: go vet ./...
       - name: SQLite and mobile-width Chrome walkthrough
         run: |

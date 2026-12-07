@@ -535,4 +535,65 @@ func TestPlatform(t *testing.T) {
 		b.form(t, "/reset-password", data, 422)
 		c.api(t, "GET", "account", nil, 401)
 	})
+	t.Run("coin unlock quotes, consent and idempotency", func(t *testing.T) {
+		group := one("SELECT group_id AS id FROM translations WHERE id=?", locked)
+		from := one("SELECT t.id"+variants+" AND n.id=1 AND ch.number=3 AND t.group_id=?", group)
+		path := fmt.Sprintf("translations/%d/unlock", locked)
+		draft := Row{"operation": "409784da-e667-4079-9a25-ccf8e3c29dea", "price": 9, "automatic": true, "from_translation": from}
+		if got := reader.api(t, "POST", path, draft, 200); got["state"] != "price_changed" {
+			t.Fatal(got)
+		}
+		draft["price"] = 10
+		if got := reader.api(t, "POST", path, draft, 200); got["state"] != "confirmation_required" {
+			t.Fatal(got)
+		}
+		reader.api(t, "PUT", "account/reader-settings", Row{"key": "auto_unlock", "value": true}, 200)
+		balance := num(reader.api(t, "GET", "wallet", nil, 200)["balance"])
+		if got := reader.api(t, "POST", path, draft, 200); got["state"] != "completed" || num(got["balance"]) != balance-10 {
+			t.Fatal(got)
+		}
+		for _, op := range []string{"409784da-e667-4079-9a25-ccf8e3c29dea", "d529cf52-0f5d-48c1-a445-26840a42d13c"} {
+			draft["operation"] = op
+			if got := reader.api(t, "POST", path, draft, 200); got["state"] != "owned" || num(got["balance"]) != balance-10 {
+				t.Fatal(got)
+			}
+		}
+		draft["automatic"] = false
+		if got := other.api(t, "POST", path, draft, 200); got["state"] != "insufficient" {
+			t.Fatal(got)
+		}
+	})
+	t.Run("group identity, personal reactions and alert preferences", func(t *testing.T) {
+		reader.api(t, "PUT", "groups/1/follow", Row{"active": true}, 204)
+		draft := Row{"title": "خبر", "body": "برنامهٔ گروه", "operation": "c3cc15ff-ad08-4d36-986c-e2c10038858f"}
+		reader.api(t, "POST", "groups/1/posts", draft, 403)
+		first := other.api(t, "POST", "groups/1/posts", draft, 200)
+		again := other.api(t, "POST", "groups/1/posts", draft, 200)
+		if first["id"] != again["id"] || !strings.Contains(jsonString(reader.api(t, "GET", "inbox", nil, 200)), "group_post") {
+			t.Fatal(first, again)
+		}
+		post := Row{"type": "post", "target": first["id"], "emoji": "love"}
+		for range 2 {
+			r := reader.api(t, "PUT", "reactions", post, 200)
+			if r["my_reaction"] != "love" || num(r["reactions"].(map[string]any)["love"]) != 1 {
+				t.Fatal(r)
+			}
+		}
+		list := guest.api(t, "GET", "groups/1/posts", nil, 200)
+		if list["data"].([]any)[0].(map[string]any)["my_reaction"] != nil {
+			t.Fatal(list)
+		}
+		post["emoji"] = ""
+		if r := reader.api(t, "PUT", "reactions", post, 200); r["my_reaction"] != nil {
+			t.Fatal(r)
+		}
+		reader.api(t, "PUT", "account/reader-settings", Row{"key": "group_alerts", "value": false}, 200)
+		draft["operation"] = "dac5e1d4-05b3-4206-99d6-3a4ad32dde2a"
+		draft["title"] = "Muted group post"
+		other.api(t, "POST", "groups/1/posts", draft, 200)
+		if strings.Contains(jsonString(reader.api(t, "GET", "inbox", nil, 200)), str(draft["title"])) {
+			t.Fatal("muted group sent an alert")
+		}
+		guest.get(t, "/translators/mahnevis/posts", 200)
+	})
 }

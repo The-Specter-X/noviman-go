@@ -122,15 +122,15 @@ func saveTranslation(c *call) any {
 func announce(q queries, id int64) {
 	r := q.one("SELECT ch.id AS chapter_id,ch.number,n.id,n.slug,n.title,t.group_id,t.title AS translation,g.name"+variants+" AND t.id=?", id)
 	q.exec("UPDATE novels SET last_release_at=? WHERE id=?", now(), r["id"])
-	for _, b := range q.rows("SELECT b.user_id,b.group_id FROM bookmarks b WHERE b.novel_id=? AND b.active=1 AND (b.group_id IS NULL OR b.group_id=?) AND NOT EXISTS(SELECT 1 FROM reading_progress p JOIN translations t ON t.id=p.translation_id WHERE p.user_id=b.user_id AND t.chapter_id=? AND p.completed_at IS NOT NULL)", r["id"], r["group_id"], r["chapter_id"]) {
+	for _, b := range q.rows("SELECT b.user_id,b.group_id FROM bookmarks b LEFT JOIN go_reader_settings s ON s.user_id=b.user_id WHERE COALESCE(s.chapter_alerts,1)=1 AND b.novel_id=? AND b.active=1 AND (b.group_id IS NULL OR b.group_id=?) AND NOT EXISTS(SELECT 1 FROM reading_progress p JOIN translations t ON t.id=p.translation_id WHERE p.user_id=b.user_id AND t.chapter_id=? AND p.completed_at IS NOT NULL)", r["id"], r["group_id"], r["chapter_id"]) {
 		g := "any"
 		if b["group_id"] != nil {
 			g = str(b["group_id"])
 		}
-		notify(q, b["user_id"], fmt.Sprintf("chapter:%v:group:%s", r["chapter_id"], g), fmt.Sprintf("%v · فصل %v · %v", r["title"], r["number"], r["translation"]), chapterURL(r, r["chapter_id"], r["group_id"]))
+		notifyEvent(q, b["user_id"], fmt.Sprintf("chapter:%v:group:%s", r["chapter_id"], g), Row{"kind": "chapter", "novel_id": r["id"], "title": fmt.Sprintf("%v · فصل %v · %v", r["title"], r["number"], r["translation"]), "url": chapterURL(r, r["chapter_id"], r["group_id"])})
 	}
 	if q.find("SELECT t.id"+variants+" AND n.id=? AND t.group_id=? AND t.id<>? LIMIT 1", r["id"], r["group_id"], id) == nil {
-		for _, f := range q.rows("SELECT user_id FROM follows WHERE group_id=?", r["group_id"]) {
+		for _, f := range q.rows("SELECT f.user_id FROM follows f LEFT JOIN go_reader_settings s ON s.user_id=f.user_id WHERE COALESCE(s.group_alerts,1)=1 AND f.group_id=?", r["group_id"]) {
 			notify(q, f["user_id"], fmt.Sprintf("project:%v:%v", r["group_id"], r["id"]), fmt.Sprintf("%v ترجمهٔ «%v» را آغاز کرد.", r["name"], r["title"]), novelURL(r))
 		}
 	}
@@ -167,7 +167,7 @@ func (s *Store) PublishDue(ctx context.Context) (count int, err error) {
 	}
 }
 func admin(c *call) any {
-	p := c.page("SELECT id,title,slug FROM novels ORDER BY id DESC", nil, 30)
+	p := c.page("SELECT id,title,slug,status FROM novels ORDER BY id DESC", nil, 30)
 	p["groups"] = c.rows("SELECT id,name FROM `groups` ORDER BY name")
 	p["genres"] = c.rows("SELECT id,name FROM genres ORDER BY name")
 	p["users"] = c.rows("SELECT id,username FROM users ORDER BY id LIMIT 200")

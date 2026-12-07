@@ -60,12 +60,8 @@ func discussion(c *call) any {
 	}
 	p := c.page(commentFields+visibleComment+" AND co.novel_id=?"+scope+" AND co.kind=? AND co.parent_id IS NULL ORDER BY "+order, args, 20)
 	c.presentComments(p["data"].([]Row))
-	counts := Row{}
-	for _, r := range c.rows("SELECT emoji,COUNT(*) AS total FROM reactions WHERE target_type=? AND target_id=? GROUP BY emoji", typ, target) {
-		counts[str(r["emoji"])] = r["total"]
-	}
+	c.reactionSummary(typ, map[int64]Row{target: p})
 	p["emoji"] = emoji
-	p["reactions"] = counts
 	p["type"] = typ
 	p["target"] = target
 	return p
@@ -95,13 +91,35 @@ func rateNovel(c *call) any {
 	})
 	return nil
 }
+func (c *call) reactionSummary(typ string, targets map[int64]Row) {
+	if len(targets) == 0 {
+		return
+	}
+	args := []any{c.uid, typ}
+	for id, row := range targets {
+		args = append(args, id)
+		row["reactions"] = Row{}
+		row["my_reaction"] = nil
+	}
+	for _, r := range c.rows("SELECT target_id,emoji,COUNT(*) AS total,MAX(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS mine FROM reactions WHERE target_type=? AND target_id IN ("+marks(len(targets))+") GROUP BY target_id,emoji", args...) {
+		row := targets[num(r["target_id"])]
+		row["reactions"].(Row)[str(r["emoji"])] = r["total"]
+		if flag(r["mine"]) {
+			row["my_reaction"] = r["emoji"]
+		}
+	}
+}
 func react(c *call) any {
-	typ := c.choice("type", "novel", "chapter")
+	typ := c.choice("type", "novel", "chapter", "post")
 	target := c.int("target", 1, 1<<60)
-	e := c.text("emoji", 16, true)
-	require(emoji[e] != "", 422, "emoji")
+	setting := c.r.Method == "PUT"
+	e := c.text("emoji", 16, !setting)
+	_, supplied := c.form["emoji"]
+	require(supplied && (emoji[e] != "" || setting && e == ""), 422, "emoji")
 	if typ == "novel" {
 		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", target)
+	} else if typ == "post" {
+		c.one("SELECT id FROM go_group_posts WHERE id=?", target)
 	} else {
 		if v := c.form["translation_id"]; v != nil {
 			t := c.admission(integer(v, "translation_id", 1, 1<<60))
@@ -114,14 +132,19 @@ func react(c *call) any {
 	c.atomic(func() {
 		c.lockUser(c.uid)
 		r := c.find("SELECT id,emoji FROM reactions WHERE user_id=? AND target_type=? AND target_id=?", c.uid, typ, target)
-		if r == nil {
+		if r == nil && e != "" {
 			c.exec("INSERT INTO reactions(user_id,target_type,target_id,emoji,created_at,updated_at) VALUES(?,?,?,?,?,?)", c.uid, typ, target, e, now(), now())
-		} else if r["emoji"] == e {
+		} else if r != nil && (e == "" || !setting && r["emoji"] == e) {
 			c.exec("DELETE FROM reactions WHERE id=?", r["id"])
-		} else {
+		} else if r != nil && r["emoji"] != e {
 			c.exec("UPDATE reactions SET emoji=?,updated_at=? WHERE id=?", e, now(), r["id"])
 		}
 	})
+	if setting {
+		result := Row{}
+		c.reactionSummary(typ, map[int64]Row{target: result})
+		return result
+	}
 	return nil
 }
 func postComment(c *call) any {

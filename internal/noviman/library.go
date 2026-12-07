@@ -151,6 +151,7 @@ func wallet(c *call) any {
 	p := c.page("SELECT id,coins,description,created_at FROM wallet_entries WHERE user_id=? ORDER BY id DESC", []any{c.uid}, 24)
 	p["balance"] = c.balance()
 	p["mode"] = "disabled"
+	p["coin_unlocks"] = true
 	p["packages"] = c.rows("SELECT id,name,coins,0 AS rials FROM coin_packages ORDER BY coins")
 	p["orders"] = c.rows("SELECT id,kind,state,coins,created_at FROM mobile_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 20", c.uid)
 	return p
@@ -170,6 +171,11 @@ func inbox(c *call) any {
 		data := jsonMap(r["data"])
 		r["title"] = data["title"]
 		r["url"] = data["url"]
+		for _, key := range []string{"kind", "novel_id", "group_id", "post_id"} {
+			if v := data[key]; v != nil {
+				r[key] = v
+			}
+		}
 		delete(r, "data")
 	}
 	return p
@@ -188,10 +194,13 @@ func dismiss(c *call) any {
 	return nil
 }
 func notify(q queries, uid any, key, title, url string) {
+	notifyEvent(q, uid, key, Row{"title": title, "url": url})
+}
+func notifyEvent(q queries, uid any, key string, data Row) {
 	if q.find("SELECT id FROM notifications WHERE notifiable_id=? AND event_key=?", uid, key) != nil {
 		return
 	}
-	q.exec("INSERT INTO notifications(id,type,notifiable_type,notifiable_id,data,event_key,created_at,updated_at) VALUES(?,'noviman',?,?,?,?,?,?)", uuid.NewString(), userModel, uid, jsonString(Row{"title": title, "url": url}), key, now(), now())
+	q.exec("INSERT INTO notifications(id,type,notifiable_type,notifiable_id,data,event_key,created_at,updated_at) VALUES(?,'noviman',?,?,?,?,?,?)", uuid.NewString(), userModel, uid, jsonString(data), key, now(), now())
 }
 func webBookmark(c *call) any {
 	n := c.webNovel()
