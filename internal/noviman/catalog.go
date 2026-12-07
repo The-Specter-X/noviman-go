@@ -218,7 +218,7 @@ func (c *call) variantList(chs []Row, sort string) []Row {
 	return rows
 }
 func (c *call) admission(id int64) Row {
-	r := c.one("SELECT t.id,t.title,t.version,t.coin_price,ch.id AS chapter_id,ch.novel_id,EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.translation_id=t.id) AS owned"+variants+" AND t.id=?", c.uid, id)
+	r := c.one("SELECT t.id,t.title,t.version,t.coin_price,ch.id AS chapter_id,ch.novel_id,ch.number,EXISTS(SELECT 1 FROM entitlements e WHERE e.user_id=? AND e.translation_id=t.id) AS owned"+variants+" AND t.id=?", c.uid, id)
 	require(num(r["coin_price"]) == 0 || flag(r["owned"]), 403, "این ترجمه قفل است")
 	return r
 }
@@ -228,6 +228,25 @@ func content(c *call) any {
 		id := c.id()
 		r := c.admission(id)
 		out = Row{"id": id, "revision": r["version"]}
+		if c.api && c.r.URL.Query().Get("navigation") == "1" {
+			prev := c.find("SELECT ch.id,ch.number"+variants+" AND n.id=? AND ch.number<? ORDER BY ch.number DESC LIMIT 1", r["novel_id"], r["number"])
+			next := c.find("SELECT ch.id,ch.number"+variants+" AND n.id=? AND ch.number>? ORDER BY ch.number LIMIT 1", r["novel_id"], r["number"])
+			chapters := []Row{}
+			for _, ch := range []Row{prev, next} {
+				if ch != nil {
+					chapters = append(chapters, ch)
+				}
+			}
+			before, after := []Row{}, []Row{}
+			for _, v := range c.variantList(chapters, "ASC") {
+				if num(v["number"]) < num(r["number"]) {
+					before = append(before, v)
+				} else {
+					after = append(after, v)
+				}
+			}
+			out["neighbors"] = Row{"before": before, "after": after}
+		}
 		ss := c.rows("SELECT id,width,height FROM mobile_comic_segments WHERE translation_id=? AND revision=? ORDER BY position", id, r["version"])
 		if len(ss) > 0 {
 			require(!c.api || c.r.URL.Query().Get("format") == "segments", 406, "نمایش کمیک پشتیبانی نمی‌شود")

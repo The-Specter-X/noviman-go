@@ -7,6 +7,7 @@ func (s *Server) apiRoutes() {
 	s.route("POST /api/v1/recovery", "api.POST.recovery", "public", 3, recoverAccount)
 	s.route("GET /api/v1/account/reader-settings", "api.reader-settings.get", "user", 120, readerSettings)
 	s.route("PUT /api/v1/account/reader-settings", "api.reader-settings.put", "user", 60, readerSettings)
+	s.route("GET /api/v1/translations/{id}/unlock", "api.wallet.quote", "user", 120, unlockCoins)
 	s.route("POST /api/v1/translations/{id}/unlock", "api.wallet.unlock", "user", 90, unlockCoins)
 	s.route("GET /api/v1/groups/{id}/posts", "api.group.posts", "public", 120, groupPosts)
 	s.route("POST /api/v1/groups/{id}/posts", "api.group.post.create", "verified", 15, groupPosts)

@@ -38,6 +38,10 @@ func readerSettings(c *call) any {
 
 func unlockCoins(c *call) any {
 	id := c.id()
+	if c.r.Method == "GET" {
+		t := c.one("SELECT t.coin_price"+variants+" AND t.id=?", id)
+		return Row{"translation": id, "price": t["coin_price"], "owned": c.find("SELECT id FROM entitlements WHERE user_id=? AND translation_id=?", c.uid, id) != nil, "balance": c.balance(), "auto_unlock": c.readerPreferences()["auto_unlock"]}
+	}
 	op, err := uuid.Parse(c.text("operation", 36, true))
 	require(err == nil, 422, "operation")
 	expected := c.int("price", 0, math.MaxInt32)
@@ -49,10 +53,11 @@ func unlockCoins(c *call) any {
 		t := c.one("SELECT t.id,t.title,t.coin_price,t.group_id,ch.novel_id,ch.number"+variants+" AND t.id=?", id)
 		price, balance := num(t["coin_price"]), c.balance()
 		result = Row{"translation": id, "price": price, "balance": balance}
+		owned := c.find("SELECT id FROM entitlements WHERE user_id=? AND translation_id=?", c.uid, id) != nil
 		if order := c.find("SELECT user_id,kind,item,state FROM mobile_orders WHERE id=?", op.String()); order != nil {
-			require(num(order["user_id"]) == c.uid && order["kind"] == "unlock" && num(order["item"]) == id && order["state"] == "completed", 409, "operation")
+			require(num(order["user_id"]) == c.uid && order["kind"] == "unlock" && num(order["item"]) == id && order["state"] == "completed" && owned, 409, "operation")
 		}
-		if price == 0 || c.find("SELECT id FROM entitlements WHERE user_id=? AND translation_id=?", c.uid, id) != nil {
+		if price == 0 || owned {
 			result["state"] = "owned"
 			return
 		}
@@ -62,8 +67,7 @@ func unlockCoins(c *call) any {
 		}
 		if automatic {
 			from := c.admission(c.int("from_translation", 1, 1<<60))
-			ch := c.one("SELECT number FROM chapters WHERE id=?", from["chapter_id"])
-			next := c.find("SELECT ch.id,ch.number"+variants+" AND ch.novel_id=? AND ch.number>? ORDER BY ch.number LIMIT 1", from["novel_id"], ch["number"])
+			next := c.find("SELECT ch.id,ch.number"+variants+" AND ch.novel_id=? AND ch.number>? ORDER BY ch.number LIMIT 1", from["novel_id"], from["number"])
 			group := c.one("SELECT group_id FROM translations WHERE id=?", from["id"])
 			if c.readerPreferences()["auto_unlock"] != true || t["novel_id"] != from["novel_id"] || t["number"] != next["number"] || t["group_id"] != group["group_id"] {
 				result["state"] = "confirmation_required"
@@ -92,7 +96,12 @@ func groupPosts(c *call) any {
 	id := c.id()
 	g := c.one("SELECT id,name,slug FROM `groups` WHERE id=?", id)
 	if c.r.Method == "GET" {
-		p := c.page("SELECT id,title,body,created_at FROM go_group_posts WHERE group_id=? ORDER BY id DESC", []any{id}, 12)
+		query, args := "SELECT id,title,body,created_at FROM go_group_posts WHERE group_id=?", []any{id}
+		if c.r.URL.Query().Has("post") {
+			query += " AND id=?"
+			args = append(args, c.int("post", 1, 1<<60))
+		}
+		p := c.page(query+" ORDER BY id DESC", args, 12)
 		targets := map[int64]Row{}
 		for _, row := range p["data"].([]Row) {
 			targets[num(row["id"])] = row
@@ -119,7 +128,7 @@ func groupPosts(c *call) any {
 		post = c.insert("INSERT INTO go_group_posts(group_id,author_id,operation,title,body,created_at) VALUES(?,?,?,?,?,?)", id, c.uid, op.String(), title, body, now())
 		audit(c.queries, c.uid, "group.post", post, Row{"group_id": id})
 		for _, follower := range c.rows("SELECT f.user_id FROM follows f LEFT JOIN go_reader_settings s ON s.user_id=f.user_id WHERE f.group_id=? AND COALESCE(s.group_alerts,1)=1", id) {
-			notifyEvent(c.queries, follower["user_id"], "group:post:"+str(post), Row{"kind": "group_post", "group_id": id, "post_id": post, "title": str(g["name"])+" · "+title, "url": "/translators/"+str(g["slug"])+"/posts#post-"+str(post)})
+			notifyEvent(c.queries, follower["user_id"], "group:post:"+str(post), Row{"kind": "group_post", "group_id": id, "post_id": post, "title": str(g["name"]) + " · " + title, "url": "/translators/" + str(g["slug"]) + "/posts#post-" + str(post)})
 		}
 	})
 	if !c.api {
