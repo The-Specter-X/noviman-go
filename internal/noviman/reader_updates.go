@@ -8,9 +8,9 @@ import (
 )
 
 func (c *call) readerPreferences() Row {
-	row := c.find("SELECT auto_unlock,chapter_alerts,status_alerts,group_alerts,site_alerts FROM go_reader_settings WHERE user_id=?", c.uid)
+	row := c.find("SELECT auto_unlock,chapter_alerts,status_alerts,group_alerts FROM go_reader_settings WHERE user_id=?", c.uid)
 	if row == nil {
-		return Row{"auto_unlock": false, "chapter_alerts": true, "status_alerts": true, "group_alerts": true, "site_alerts": false}
+		return Row{"auto_unlock": false, "chapter_alerts": true, "status_alerts": true, "group_alerts": true}
 	}
 	for key, value := range row {
 		row[key] = flag(value)
@@ -22,7 +22,7 @@ func readerSettings(c *call) any {
 	if c.r.Method == "GET" {
 		return c.readerPreferences()
 	}
-	key := c.choice("key", "auto_unlock", "chapter_alerts", "status_alerts", "group_alerts", "site_alerts")
+	key := c.choice("key", "auto_unlock", "chapter_alerts", "status_alerts", "group_alerts")
 	value := c.boolean("value")
 	var result Row
 	c.atomic(func() {
@@ -99,7 +99,7 @@ func groupPosts(c *call) any {
 		query, args := "SELECT id,title,body,created_at FROM go_group_posts WHERE group_id=?", []any{id}
 		if c.r.URL.Query().Has("post") {
 			query += " AND id=?"
-			args = append(args, c.int("post", 1, 1<<60))
+			args = append(args, integer(c.r.URL.Query().Get("post"), "post", 1, 1<<60))
 		}
 		p := c.page(query+" ORDER BY id DESC", args, 12)
 		targets := map[int64]Row{}

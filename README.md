@@ -91,7 +91,8 @@ For an Android debug build configured for loopback, run `adb reverse tcp:8000 tc
 - The reader checks publication and entitlement for the exact translation before fetching its body. A comic manifest and each private WebP segment require the same authorization. Progress saves separately from explicit completion. A stale device write returns HTTP 409 with the current anchor and still merges the furthest progress and completion.
 - Translators can edit their assigned groups’ projects. Updates check the version and record the previous text. Publication, notifications and audit entries commit together. A running server processes due translations every minute. Run `./noviman publish-due` for an immediate pass.
 - Verified accounts can review, discuss, rate, react, vote and report. Attachments are decoded, bounded to 12 megapixels, scaled, and re-encoded as WebP. Administrators can moderate reports. Support tickets and notifications are account-scoped.
-- Checkout follows the source website’s disabled preview mode. Readers can inspect packages, balances, ledger entries, existing orders and owned translations. Web checkout displays a placeholder. Authenticated API order creation returns 503. Login never replays a purchase or unlock.
+- Android readers can spend existing wallet coins on one specific translation. The server checks its current price and balance, then records the debit and entitlement in one transaction. Automatic spending is off by default and applies only to a tapped next chapter from the same group. External coin top-ups are disabled in this preview.
+- Readers can choose inbox notifications for bookmarked releases, series status changes and followed groups. Verified group owners and administrators can publish as the group on its posts page. Administrators can update a series’ publication status in the dashboard. Group posts and discussions use the same reaction choices.
 
 ### Comics
 

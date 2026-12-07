@@ -3,8 +3,7 @@ CREATE TABLE IF NOT EXISTS go_reader_settings (
  auto_unlock INTEGER NOT NULL DEFAULT 0,
  chapter_alerts INTEGER NOT NULL DEFAULT 1,
  status_alerts INTEGER NOT NULL DEFAULT 1,
- group_alerts INTEGER NOT NULL DEFAULT 1,
- site_alerts INTEGER NOT NULL DEFAULT 0
+ group_alerts INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS go_group_posts (
  id @PK,

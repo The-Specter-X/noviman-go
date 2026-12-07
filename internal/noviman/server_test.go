@@ -594,6 +594,10 @@ func TestPlatform(t *testing.T) {
 		if strings.Contains(jsonString(reader.api(t, "GET", "inbox", nil, 200)), str(draft["title"])) {
 			t.Fatal("muted group sent an alert")
 		}
+		exact := reader.api(t, "GET", "groups/1/posts?post="+str(first["id"]), nil, 200)["data"].([]any)
+		if len(exact) != 1 || exact[0].(map[string]any)["id"] != first["id"] {
+			t.Fatal(exact)
+		}
 		guest.get(t, "/translators/mahnevis/posts", 200)
 	})
 }
