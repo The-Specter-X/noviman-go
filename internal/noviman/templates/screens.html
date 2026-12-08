@@ -11,6 +11,8 @@
 {{else if eq .view "thread"}}<h1>گفت‌وگو</h1><article><b>{{.root.author}}</b><p>{{.root.body}}</p></article>{{range .data}}{{template "comment" (dict "item" . "page" $)}}{{end}}{{if .user}}<form method="post" action="/novels/{{.novelSlug}}/comments">{{template "csrf" .}}<input type="hidden" name="kind" value="comment"><input type="hidden" name="parent_id" value="{{.root.id}}">{{with .root.translation_id}}<input type="hidden" name="translation_id" value="{{.}}">{{end}}<label>پاسخ<textarea required name="body"></textarea></label><button>ارسال پاسخ</button></form>{{end}}
 {{else if eq .view "workspace"}}<h1>پنل ترجمه</h1><a class="button" href="/workspace/new">فصل جدید</a><ul>{{range .data}}<li><a href="/workspace/{{.id}}/edit">{{.novel}} · فصل {{.number}} · {{.title}}</a> <small>{{.team}} · {{.state}} · نسخهٔ {{.version}}</small></li>{{else}}<li>هنوز فصلی ثبت نشده است.</li>{{end}}</ul>
 {{else if eq .view "edit"}}{{template "edit" .}}
+{{else if eq .view "adminUsers"}}{{template "adminUsers" .}}
+{{else if eq .view "adminUser"}}{{template "adminUser" .}}
 {{else if eq .view "admin"}}{{template "admin" .}}
 {{else}}{{template "accountScreens" .}}{{end}}
 {{end}}

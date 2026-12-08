@@ -1,0 +1,3 @@
+{{define "chapterRates"}}<details class="box"><summary>نرخ ثابت فصل‌های پولی</summary>
+{{range .rates}}<p>{{if eqs .kind "novel"}}رمان{{else}}کمیک{{end}} · {{.coins}} سکه</p>{{end}}
+{{range .unsetRates}}<form method="post" action="/admin/chapter-rates">{{template "csrf" $}}<input type="hidden" name="kind" value="{{.}}"><label>نرخ ثابت هر فصل {{if eqs . "novel"}}رمان{{else}}کمیک{{end}} <input name="coins" type="number" min="1" max="100000" required></label><button>ثبت نرخ ثابت</button></form>{{end}}</details>{{end}}

@@ -22,6 +22,9 @@ var baseline string
 //go:embed migrations/002.sql
 var readerUpdates string
 
+//go:embed migrations/003.sql
+var accountTools string
+
 type Config struct {
 	Driver, DSN, DataDir, Origin string
 	Production                   bool
@@ -214,7 +217,7 @@ func (s *Store) Migrate(ctx context.Context) (err error) {
 		pk, fk = "BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT", "BIGINT UNSIGNED"
 	}
 	dialect := strings.NewReplacer("@PK", pk, "@FK", fk, "@TIMES", "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP")
-	for index, source := range []string{baseline, readerUpdates} {
+	for index, source := range []string{baseline, readerUpdates, accountTools} {
 		version := index + 1
 		if q.find("SELECT version FROM go_migrations WHERE version=?", version) != nil {
 			continue
@@ -234,6 +237,9 @@ func (s *Store) Migrate(ctx context.Context) (err error) {
 		if version == 1 {
 			q.rows("SELECT mobile_anchor,mobile_version FROM reading_progress LIMIT 0")
 			seedDefaults(q)
+		}
+		if version == 3 {
+			adoptPublishedPrices(q)
 		}
 		q.exec("INSERT INTO go_migrations(version) VALUES(?)", version)
 		if s.Config.Driver == "mysql" {

@@ -65,7 +65,10 @@ func saveTranslation(c *call) any {
 	number := c.int("number", 1, 100000)
 	title := c.text("title", 200, true)
 	body := c.text("body", 250000, true)
-	price := c.int("coin_price", 0, 100000)
+	paid := c.form["paid"] != nil && c.boolean("paid")
+	if _, legacy := c.form["coin_price"]; legacy {
+		paid = c.int("coin_price", 0, 100000) > 0
+	}
 	state := c.choice("state", "draft", "published", "scheduled")
 	version := c.int("version", 0, 1<<31)
 	var scheduled any
@@ -92,6 +95,7 @@ func saveTranslation(c *call) any {
 		if c.r.PathValue("id") == "" {
 			require(version == 0, 409, "نسخهٔ نادرست")
 			require(c.find("SELECT id FROM translations WHERE chapter_id=? AND group_id=?", chapter, p["group_id"]) == nil, 422, "این ترجمه قبلاً ساخته شده است")
+			price := c.chapterPrice(p["novel_id"], paid)
 			var at any
 			if state == "published" {
 				at = now()
@@ -104,6 +108,12 @@ func saveTranslation(c *call) any {
 			require(str(old["chapter_id"]) == str(chapter) && str(old["group_id"]) == str(p["group_id"]), 422, "پروژه یا فصل اشتباه است")
 			require(num(old["version"]) == version, 409, "نسخهٔ جدیدتری ذخیره شده است")
 			first = old["published_at"] == nil
+			price := num(old["coin_price"])
+			if first {
+				price = c.chapterPrice(p["novel_id"], paid)
+			} else {
+				require(paid == (price > 0), 422, "قیمت فصل منتشرشده ثابت است")
+			}
 			require(first || state == "published", 422, "فصل قبلاً منتشر شده است")
 			res := c.exec("UPDATE translations SET title=?,body=?,coin_price=?,state=?,scheduled_at=?,version=version+1,published_at=CASE WHEN ?='published' THEN COALESCE(published_at,CURRENT_TIMESTAMP) ELSE NULL END,updated_at=? WHERE id=? AND version=?", title, body, price, state, scheduled, state, now(), id, version)
 			affected, e := res.RowsAffected()
@@ -172,6 +182,13 @@ func admin(c *call) any {
 	p["genres"] = c.rows("SELECT id,name FROM genres ORDER BY name")
 	p["users"] = c.rows("SELECT id,username FROM users ORDER BY id LIMIT 200")
 	p["reports"] = c.rows("SELECT r.id,r.reason,co.body FROM reports r JOIN comments co ON r.comment_id=co.id WHERE resolved_at IS NULL ORDER BY r.id LIMIT 30")
+	p["rates"] = c.rows("SELECT kind,coins FROM go_chapter_rates ORDER BY kind")
+	for _, kind := range []string{"novel", "comic"} {
+		if c.find("SELECT coins FROM go_chapter_rates WHERE kind=?", kind) == nil {
+			missing, _ := p["unsetRates"].([]string)
+			p["unsetRates"] = append(missing, kind)
+		}
+	}
 	p["audit"] = c.rows("SELECT action,subject,created_at FROM audit_logs ORDER BY id DESC LIMIT 15")
 	return p
 }
@@ -197,6 +214,9 @@ func adminNovel(c *call) any {
 	require(len(tags) > 0 && len(tags) <= 20, 422, "genres")
 	c.atomic(func() {
 		id := c.insert("INSERT INTO novels(slug,title,author,synopsis,search_text,status,cover,published_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)", slug, title, author, synopsis, normalize(title+" "+author), state, cover, now(), now(), now())
+		if c.form["format"] != nil && c.choice("format", "novel", "comic") == "comic" {
+			markComic(c.queries, id)
+		}
 		for _, tag := range tags {
 			genre := c.find("SELECT id FROM genres WHERE id=?", integer(tag, "genres", 1, 1<<60))
 			require(genre != nil, 422, "genres")

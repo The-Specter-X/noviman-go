@@ -27,6 +27,7 @@ func (s *Store) DemoComic(ctx context.Context) (err error) {
 		if novel == nil {
 			novel = Row{"id": q.insert("INSERT INTO novels(slug,title,author,synopsis,search_text,published_at,last_release_at) VALUES('mobile-demo-comic',?,?,?,?,?,?)", "آخرین نور · کمیک", "نویمَن", "سه تصویر از سفر شبانه در کوهستان.", "آخرین نور کمیک", now(), now())}
 		}
+		markComic(q, novel["id"])
 		group := q.find("SELECT id FROM `groups` WHERE slug='mobile-demo-studio'")
 		if group == nil {
 			group = Row{"id": q.insert("INSERT INTO `groups`(slug,name,bio) VALUES('mobile-demo-studio',?,?)", "استودیوی کمیک", "نمونهٔ آزمایشی")}

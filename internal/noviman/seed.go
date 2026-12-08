@@ -132,6 +132,7 @@ func (s *Store) SeedDemo(ctx context.Context) (err error) {
 		q.exec("INSERT INTO wallet_entries(user_id,coins,description) VALUES(?,120,?)", ids["reader"], "موجودی نمونه")
 		id := q.insert("INSERT INTO tickets(reference,user_id,subject) VALUES('NV-DEMO000001',?,?)", ids["reader"], "پرسش دربارهٔ ترجمه")
 		q.exec("INSERT INTO ticket_messages(ticket_id,user_id,body) VALUES(?,?,?)", id, ids["reader"], "چطور گروه ترجمه را تغییر بدهم؟")
+		adoptPublishedPrices(q)
 	})
 	return nil
 }

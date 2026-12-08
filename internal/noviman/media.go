@@ -133,6 +133,9 @@ func (s *Store) ImportComic(ctx context.Context, id int64, dir string) (err erro
 		}()
 	}
 	s.transaction(ctx, func(q queries) {
+		novel := q.one("SELECT ch.novel_id FROM chapters ch JOIN translations t ON ch.id=t.chapter_id WHERE t.id=?", id)["novel_id"]
+		q.exec("UPDATE novels SET id=id WHERE id=?", novel)
+		markComic(q, novel)
 		res := q.exec("UPDATE translations SET version=version+1,updated_at=? WHERE id=? AND version=?", now(), id, v)
 		n, e := res.RowsAffected()
 		check(e)

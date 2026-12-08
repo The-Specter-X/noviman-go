@@ -1,0 +1,27 @@
+{{define "adminUsers"}}
+<h1>کاربران</h1>
+<form class="box" action="/admin/users" method="get">
+<label>جست‌وجو با نام، نام کاربری، ایمیل، شماره تلفن یا شناسه<input name="q" value="{{.search}}" maxlength="254"></label><button>جست‌وجو</button></form>
+{{range .data}}<article class="box"><a href="/admin/users/{{.id}}">{{.name}} · {{.username}}</a> <small>#{{.id}}</small><div><bdi>{{.email}}</bdi> {{with .phone}}· <bdi>{{.}}</bdi>{{end}}</div></article>{{else}}<p>کاربری پیدا نشد.</p>{{end}}
+{{end}}
+
+{{define "adminUser"}}
+<a href="/admin/users">جست‌وجوی کاربران</a><h1>{{.member.name}} · {{.member.username}}</h1>
+<section class="box"><p>شناسهٔ کاربر {{.member.id}} · عضویت {{.member.created_at}}</p>
+<p>ایمیل <bdi>{{.member.email}}</bdi> · تلفن <bdi>{{with .member.phone}}{{.}}{{else}}ثبت نشده{{end}}</bdi></p><strong>موجودی {{.balance}} سکه</strong>
+<details><summary>افزودن سکه</summary><form method="post" action="/admin/users/{{.member.id}}/credits">
+{{template "csrf" .}}<input type="hidden" name="operation" value="{{.operation}}">
+<label>تعداد سکه<input type="number" inputmode="numeric" name="coins" min="1" max="2147483647" required></label>
+<label>دلیل واریز (قابل مشاهده در کیف پول کاربر)<input name="reason" maxlength="200" required></label><button>واریز سکه به {{.member.username}}</button>
+</form></details></section>
+<nav class="links" aria-label="سوابق کاربر"><a href="?section=purchases">ترجمه‌های خریداری‌شده</a><a href="?section=orders">تاریخچهٔ سفارش‌ها</a><a href="?section=topups">خرید سکه</a><a href="?section=wallet">گردش کیف پول</a><a href="?section=series">آثار خوانده‌شده</a><a href="?section=reading">سابقهٔ فصل‌ها</a><a href="?section=visits">دفعات باز کردن فصل</a><a href="?section=logins">سابقهٔ ورود</a></nav>
+<h2>{{if eq .section "purchases"}}ترجمه‌های خریداری‌شده{{else if eq .section "orders"}}تاریخچهٔ سفارش‌ها{{else if eq .section "topups"}}خرید سکه{{else if eq .section "wallet"}}گردش کیف پول{{else if eq .section "series"}}آثار خوانده‌شده{{else if eq .section "reading"}}سابقهٔ فصل‌ها{{else if eq .section "visits"}}دفعات باز کردن فصل{{else}}سابقهٔ ورود{{end}}</h2>
+{{range .data}}<article class="box">
+{{if eq $.section "logins"}}{{if eqs .channel "android"}}برنامهٔ اندروید{{else}}وب{{end}} · {{if eqs .success 1}}ورود موفق{{else}}ورود ناموفق{{end}} · <time>{{.created_at}}</time>
+{{else if eq $.section "series"}}<a href="?section=reading&amp;series={{.novel_id}}">{{.novel}}</a> · {{.chapters}} فصل · آخرین مطالعه {{.last_opened}}
+{{else if eq $.section "wallet"}}{{.coins}} سکه · {{.description}} · {{.created_at}}{{with .operator}} · مدیر {{.}}{{end}}
+{{else if or (eq $.section "orders") (eq $.section "topups")}}{{if eqs .kind "topup"}}خرید سکه {{.package}}{{else}}خرید ترجمه {{.translation}}{{end}} · {{.coins}} سکه · {{.rials}} ریال · <bdi>{{.state}}</bdi> · {{.created_at}}<div>شناسهٔ سفارش <bdi>{{.id}}</bdi>{{with .reference}} · شماره پیگیری <bdi>{{.}}</bdi>{{end}}</div>
+{{else}}<strong>{{.novel}} · فصل {{.number}}</strong> · {{.team}} · {{.title}}
+{{if eq $.section "purchases"}}<div>{{.created_at}}{{with .coins}} · {{.}} سکه{{end}}</div>{{else}}<div>{{.stamp}}{{if eq $.section "reading"}} · {{.percent}}٪ {{if .completed_at}}· خوانده‌شده{{end}}{{end}}</div>{{end}}
+{{end}}</article>{{else}}<p>سابقه‌ای ثبت نشده است.</p>{{end}}
+{{end}}

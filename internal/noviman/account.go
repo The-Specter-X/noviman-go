@@ -51,7 +51,15 @@ func (c *call) phone() any {
 	require(p == "" || phoneRE.MatchString(p), 422, "phone")
 	return nullable(p)
 }
+func (c *call) recordLogin(uid any, success bool) {
+	channel := "web"
+	if c.api {
+		channel = "android"
+	}
+	c.exec("INSERT INTO go_login_history(user_id,channel,success,created_at) VALUES(?,?,?,?)", uid, channel, success, now())
+}
 func (c *call) sessionFor(u Row) any {
+	c.recordLogin(u["id"], true)
 	if c.api {
 		return Row{"id": u["id"], "username": u["username"], "token": c.newSession(u["id"], "device", 30)}
 	}
@@ -77,6 +85,9 @@ func login(c *call) any {
 		hash = str(u["password"])
 	}
 	valid := matches(hash, p)
+	if u != nil && !valid {
+		c.recordLogin(u["id"], false)
+	}
 	require(u != nil && valid, 401, "مشخصات ورود نادرست است")
 	var out any
 	c.atomic(func() {

@@ -14,7 +14,9 @@ const chaptersOf = " FROM chapters ch JOIN translations t ON t.chapter_id=ch.id 
 const bookmarkCount = "(SELECT COUNT(*) FROM bookmarks b WHERE b.novel_id=n.id AND b.active=1)"
 const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,(SELECT COUNT(DISTINCT ch.id)" + chaptersOf + ") AS chapters,(SELECT MAX(ch.number)" + chaptersOf + ") AS latest_chapter,(SELECT AVG(score) FROM ratings WHERE novel_id=n.id) AS rating"
 const novelQuery = "SELECT " + novelFields + " FROM novels n WHERE " + publicNovel
-const variants = " FROM translations t JOIN chapters ch ON t.chapter_id=ch.id JOIN novels n ON n.id=ch.novel_id JOIN `groups` g ON g.id=t.group_id WHERE " + published + " AND " + publicNovel
+const variantJoins = " FROM translations t JOIN chapters ch ON t.chapter_id=ch.id JOIN novels n ON n.id=ch.novel_id JOIN `groups` g ON g.id=t.group_id"
+const variants = variantJoins + " WHERE " + published + " AND " + publicNovel
+const rankedVariants = variantJoins + " LEFT JOIN go_group_preferences gp ON gp.group_id=g.id AND gp.user_id=? WHERE " + published + " AND " + publicNovel
 
 var statuses = map[string]string{"ongoing": "در حال انتشار", "completed": "پایان‌یافته", "hiatus": "وقفه در انتشار"}
 var emoji = map[string]string{"like": "👍", "funny": "😂", "love": "❤️", "surprised": "😮", "angry": "😠", "sad": "😢"}
@@ -89,7 +91,7 @@ func catalog(c *call) any {
 }
 func rankings(c *call) any {
 	if !c.api && c.r.URL.Query().Get("type") == "groups" {
-		return groups(c)
+		return groupDirectory(c)
 	}
 	metrics := map[string]string{"readers": "(SELECT COUNT(DISTINCT p.user_id) FROM reading_progress p JOIN translations t ON p.translation_id=t.id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id AND p.completed_at IS NOT NULL) DESC", "buyers": "(SELECT COUNT(DISTINCT e.user_id) FROM entitlements e JOIN translations t ON e.translation_id=t.id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id) DESC", "oldest": "n.published_at", "newest": "n.published_at DESC", "alphabet": "n.title"}
 	sort := metrics[c.r.URL.Query().Get("sort")]
@@ -105,9 +107,6 @@ func detail(c *call) any {
 	n := c.one(novelQuery+" AND n.id=?", c.id())
 	c.addGenres([]Row{n})
 	return n
-}
-func groups(c *call) any {
-	return c.page("SELECT g.id,g.slug,g.name,g.bio,(SELECT COUNT(*) FROM follows f WHERE f.group_id=g.id) AS follows_count FROM `groups` g ORDER BY follows_count DESC,g.id", nil, 24)
 }
 func group(c *call) any {
 	g := c.one("SELECT id,slug,name,bio FROM `groups` WHERE id=?", c.id())
@@ -204,11 +203,11 @@ func (c *call) variantList(chs []Row, sort string) []Row {
 	if len(chs) == 0 {
 		return []Row{}
 	}
-	args := []any{c.uid, c.uid}
+	args := []any{c.uid, c.uid, c.uid}
 	for _, ch := range chs {
 		args = append(args, ch["id"])
 	}
-	sql := "SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS `group`,t.group_id,t.title,t.coin_price AS price,EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?) AS owned,EXISTS(SELECT 1 FROM reading_progress rp WHERE rp.translation_id=t.id AND rp.user_id=? AND (rp.opened_at IS NOT NULL OR rp.completed_at IS NOT NULL)) AS was_opened" + variants + " AND ch.id IN (" + marks(len(chs)) + ") ORDER BY ch.number " + sort + ",g.id"
+	sql := "SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS `group`,t.group_id,t.title,t.coin_price AS price,EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?) AS owned,EXISTS(SELECT 1 FROM reading_progress rp WHERE rp.translation_id=t.id AND rp.user_id=? AND (rp.opened_at IS NOT NULL OR rp.completed_at IS NOT NULL)) AS was_opened" + rankedVariants + " AND ch.id IN (" + marks(len(chs)) + ") ORDER BY ch.number " + sort + "," + preferenceOrder + groupOrder
 	rows := c.rows(sql, args...)
 	for _, r := range rows {
 		r["owned"] = flag(r["owned"])
@@ -253,6 +252,9 @@ func content(c *call) any {
 			out["segments"] = ss
 		} else {
 			out["body"] = c.one("SELECT body FROM translations WHERE id=?", id)["body"]
+		}
+		if c.uid != 0 {
+			c.exec("INSERT INTO go_read_visits(user_id,translation_id,created_at) VALUES(?,?,?)", c.uid, id, now())
 		}
 	})
 	return out

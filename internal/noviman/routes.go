@@ -1,6 +1,9 @@
 package noviman
 
 func (s *Server) apiRoutes() {
+	s.route("GET /api/v1/novels/{id}/groups", "api.series.groups", "public", 120, groupDirectory)
+	s.route("GET /api/v1/account/group-preferences", "api.groups.preference", "user", 120, accountGroups)
+	s.route("PUT /api/v1/account/group-preferences", "api.groups.preference.save", "user", 60, accountGroups)
 	s.route("POST /api/v1/session", "api.POST.session", "public", 10, login)
 	s.route("DELETE /api/v1/session", "api.DELETE.session", "user", 60, logout)
 	s.route("POST /api/v1/register", "api.POST.register", "public", 5, register)
@@ -21,7 +24,7 @@ func (s *Server) apiRoutes() {
 	s.route("GET /api/v1/releases", "api.GET.releases", "public", 120, releases)
 	s.route("GET /api/v1/rankings", "api.GET.rankings", "public", 120, rankings)
 	s.route("GET /api/v1/filters", "api.GET.filters", "public", 120, filters)
-	s.route("GET /api/v1/groups", "api.GET.groups", "public", 120, groups)
+	s.route("GET /api/v1/groups", "api.GET.groups", "public", 120, groupDirectory)
 	s.route("GET /api/v1/groups/{id}", "api.GET.groups/{id}", "public", 120, group)
 	s.route("PUT /api/v1/groups/{id}/follow", "api.PUT.groups/{id}/follow", "user", 60, follow)
 	s.route("GET /api/v1/translations/{id}/content", "api.GET.translations/{id}/content", "public", 120, content)
@@ -52,6 +55,10 @@ func (s *Server) apiRoutes() {
 }
 
 func (s *Server) webRoutes() {
+	s.route("GET /admin/users", "adminUsers", "admin", 0, adminUsers)
+	s.route("GET /admin/users/{id}", "adminUser", "admin", 0, adminUser)
+	s.route("POST /admin/users/{id}/credits", "adminCredit", "admin", 30, adminCredit)
+	s.route("POST /admin/chapter-rates", "adminRate", "admin", 30, adminRate)
 	s.route("GET /{$}", "home", "public", 0, home)
 	s.route("GET /browse", "browse", "public", 0, browse)
 	s.route("GET /rankings", "rankings", "public", 0, webRankings)
@@ -60,7 +67,7 @@ func (s *Server) webRoutes() {
 	s.route("GET /novels/{slug}/jump", "jump", "public", 0, jump)
 	s.route("POST /novels/{slug}/bookmark", "bookmark", "public", 60, webBookmark)
 	s.route("POST /novels/{slug}/preference", "preference", "public", 60, preference)
-	s.route("GET /translators", "groups", "public", 0, groups)
+	s.route("GET /translators", "groups", "public", 0, groupDirectory)
 	s.route("GET /translators/{slug}", "group", "public", 0, webGroup(group))
 	s.route("POST /translators/{slug}/follow", "follow", "user", 30, webGroup(follow))
 	s.route("GET /comments/{id}", "thread", "public", 0, replies)
