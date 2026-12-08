@@ -698,7 +698,8 @@ func TestPlatform(t *testing.T) {
 		comic := one("SELECT p.id FROM projects p JOIN novels n ON n.id=p.novel_id WHERE n.slug='mobile-demo-comic'")
 		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"17"}}, 303)
 		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"25"}}, 409)
-		for _, f := range []struct{ project, price int64 }{{1, 10}, {comic, 17}} {
+		novelProject := one("SELECT p.id FROM projects p LEFT JOIN go_comic_series cs ON cs.novel_id=p.novel_id WHERE cs.novel_id IS NULL ORDER BY p.id LIMIT 1")
+		for _, f := range []struct{ project, price int64 }{{novelProject, 10}, {comic, 17}} {
 			form := url.Values{"project_id": {str(f.project)}, "number": {"88"}, "title": {"Fixed rate sample"}, "body": {"sample"}, "state": {"published"}, "version": {"0"}, "paid": {"1"}}
 			w := admin.form(t, "/workspace", form, 303)
 			path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")

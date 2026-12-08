@@ -7,7 +7,7 @@
 
 {{define "adminUser"}}
 <a href="/admin/users">جست‌وجوی کاربران</a><h1>{{.member.name}} · {{.member.username}}</h1>
-<section class="box"><p>شناسهٔ کاربر {{.member.id}} · عضویت {{.member.created_at}}</p>
+<section class="box"><p>شناسهٔ کاربر {{.member.id}} · عضویت {{.member.created_at}} (UTC)</p>
 <p>ایمیل <bdi>{{.member.email}}</bdi> · تلفن <bdi>{{with .member.phone}}{{.}}{{else}}ثبت نشده{{end}}</bdi></p><strong>موجودی {{.balance}} سکه</strong>
 <details><summary>افزودن سکه</summary><form method="post" action="/admin/users/{{.member.id}}/credits">
 {{template "csrf" .}}<input type="hidden" name="operation" value="{{.operation}}">
@@ -20,7 +20,7 @@
 {{if eq $.section "logins"}}{{if eqs .channel "android"}}برنامهٔ اندروید{{else}}وب{{end}} · {{if eqs .success 1}}ورود موفق{{else}}ورود ناموفق{{end}} · <time>{{.created_at}}</time>
 {{else if eq $.section "series"}}<a href="?section=reading&amp;series={{.novel_id}}">{{.novel}}</a> · {{.chapters}} فصل · آخرین مطالعه {{.last_opened}}
 {{else if eq $.section "wallet"}}{{.coins}} سکه · {{.description}} · {{.created_at}}{{with .operator}} · مدیر {{.}}{{end}}
-{{else if or (eq $.section "orders") (eq $.section "topups")}}{{if eqs .kind "topup"}}خرید سکه {{.package}}{{else}}خرید ترجمه {{.translation}}{{end}} · {{.coins}} سکه · {{.rials}} ریال · <bdi>{{.state}}</bdi> · {{.created_at}}<div>شناسهٔ سفارش <bdi>{{.id}}</bdi>{{with .reference}} · شماره پیگیری <bdi>{{.}}</bdi>{{end}}</div>
+{{else if or (eq $.section "orders") (eq $.section "topups")}}{{if eqs .kind "topup"}}خرید سکه {{.package}}{{else}}خرید ترجمه {{.translation}}{{end}} · {{.coins}} سکه · {{.rials}} ریال · {{.state_label}} · {{.created_at}}<div>شناسهٔ سفارش <bdi>{{.id}}</bdi>{{with .reference}} · شماره پیگیری <bdi>{{.}}</bdi>{{end}}</div>
 {{else}}<strong>{{.novel}} · فصل {{.number}}</strong> · {{.team}} · {{.title}}
 {{if eq $.section "purchases"}}<div>{{.created_at}}{{with .coins}} · {{.}} سکه{{end}}</div>{{else}}<div>{{.stamp}}{{if eq $.section "reading"}} · {{.percent}}٪ {{if .completed_at}}· خوانده‌شده{{end}}{{end}}</div>{{end}}
 {{end}}</article>{{else}}<p>سابقه‌ای ثبت نشده است.</p>{{end}}

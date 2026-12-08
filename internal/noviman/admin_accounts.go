@@ -8,6 +8,7 @@ import (
 )
 
 func adminUsers(c *call) any {
+	c.w.Header().Set("Referrer-Policy", "no-referrer")
 	query := strings.TrimSpace(c.r.URL.Query().Get("q"))
 	require(len([]rune(query)) <= 254, 422, "q")
 	sql := "SELECT id,name,username,email,phone FROM users"
@@ -63,6 +64,16 @@ func adminUser(c *call) any {
 		panic(failure{404, "بخش پیدا نشد"})
 	}
 	p := c.page(sql, args, 30)
+	if section == "orders" || section == "topups" {
+		labels := map[string]string{"completed": "انجام‌شده", "created": "ثبت‌شده", "pending": "در انتظار پرداخت", "failed": "ناموفق", "cancelled": "لغوشده", "insufficient": "موجودی ناکافی", "owned": "خریداری‌شده"}
+		for _, item := range p["data"].([]Row) {
+			label := labels[str(item["state"])]
+			if label == "" {
+				label = str(item["state"])
+			}
+			item["state_label"] = label
+		}
+	}
 	p["member"], p["section"], p["operation"] = user, section, uuid.NewString()
 	p["balance"] = c.one("SELECT COALESCE(SUM(coins),0) AS balance FROM wallet_entries WHERE user_id=?", id)["balance"]
 	return p
