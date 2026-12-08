@@ -94,6 +94,14 @@ For an Android debug build configured for loopback, run `adb reverse tcp:8000 tc
 - Android readers can spend existing wallet coins on one specific translation. The server checks its current price and balance, then records the debit and entitlement in one transaction. Automatic spending is off by default and applies only to a tapped next chapter from the same group. External coin top-ups are disabled in this preview.
 - Readers can choose inbox notifications for bookmarked releases, series status changes and followed groups. Verified group owners and administrators can publish as the group on its posts page. Administrators can update a series’ publication status in the dashboard. Group posts and discussions use the same reaction choices.
 
+### Reader accounts and fixed prices
+
+The web admin dashboard links to `/admin/users`. Search by account ID, username, name, email or phone. Account tabs show translation ownership, orders, coin purchases, wallet entries, reading by series and chapter, chapter opens and login attempts. Visit and login timelines begin with this migration. An administrator can credit a positive number of coins with a reason. A repeated submission uses the same ledger entry. Credits and paid top-ups are listed separately.
+
+New paid translations use the fixed rate for their series format. Set an unset rate under **نرخ ثابت فصل‌های پولی** in the admin dashboard. The migration adopts an existing rate only when all published paid translations of that format agree. Historical prices and purchases are preserved. Choose novel or comic when creating a series.
+
+Signed-in readers can rank any registered translation groups. Chapter and series selectors put ranked groups first, then sort remaining groups by follower count. Guest selectors use follower count. An explicit per-series choice takes precedence in the Android reader.
+
 ### Comics
 
 Run `./noviman demo-comic` to install the optional three-panel local example. To prepare an existing translation, place numbered JPEG, PNG or WebP pages in a trusted local directory and run the import command.

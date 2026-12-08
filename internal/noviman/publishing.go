@@ -182,13 +182,8 @@ func admin(c *call) any {
 	p["genres"] = c.rows("SELECT id,name FROM genres ORDER BY name")
 	p["users"] = c.rows("SELECT id,username FROM users ORDER BY id LIMIT 200")
 	p["reports"] = c.rows("SELECT r.id,r.reason,co.body FROM reports r JOIN comments co ON r.comment_id=co.id WHERE resolved_at IS NULL ORDER BY r.id LIMIT 30")
-	p["rates"] = c.rows("SELECT kind,coins FROM go_chapter_rates ORDER BY kind")
-	for _, kind := range []string{"novel", "comic"} {
-		if c.find("SELECT coins FROM go_chapter_rates WHERE kind=?", kind) == nil {
-			missing, _ := p["unsetRates"].([]string)
-			p["unsetRates"] = append(missing, kind)
-		}
-	}
+	p["rates"] = c.rows("SELECT kind,coins FROM go_chapter_rates WHERE coins IS NOT NULL ORDER BY kind")
+	p["unsetRates"] = c.rows("SELECT kind FROM go_chapter_rates WHERE coins IS NULL ORDER BY kind")
 	p["audit"] = c.rows("SELECT action,subject,created_at FROM audit_logs ORDER BY id DESC LIMIT 15")
 	return p
 }

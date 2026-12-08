@@ -600,4 +600,116 @@ func TestPlatform(t *testing.T) {
 		}
 		guest.get(t, "/translators/mahnevis/posts", 200)
 	})
+	t.Run("ranked translator preferences, guest popularity and search", func(t *testing.T) {
+		path := "account/group-preferences"
+		guest.api(t, "GET", path, nil, 401)
+		guestSeries := guest.api(t, "GET", "novels/1/groups", nil, 200)["data"].([]any)
+		if len(guestSeries) < 2 {
+			t.Fatal(guestSeries)
+		}
+		for i := 1; i < len(guestSeries); i++ {
+			if num(guestSeries[i].(map[string]any)["follows_count"]) > num(guestSeries[i-1].(map[string]any)["follows_count"]) {
+				t.Fatal("groups outside popularity order")
+			}
+		}
+		first := guestSeries[len(guestSeries)-1].(map[string]any)
+		second := guestSeries[0].(map[string]any)
+		want := []any{first["id"], second["id"]}
+		reader.api(t, "PUT", path, Row{"previous": []any{}, "ids": want}, 200)
+		reader.api(t, "PUT", path, Row{"previous": []any{}, "ids": want}, 200)
+		reader.api(t, "PUT", path, Row{"previous": []any{}, "ids": []any{}}, 409)
+		reader.api(t, "PUT", path, Row{"previous": want, "ids": []any{first["id"], first["id"]}}, 422)
+		reader.api(t, "PUT", path, Row{"previous": want, "ids": []any{999999999}}, 404)
+		for _, url := range []string{path, "novels/1/groups", "novels/1/chapters?number=1"} {
+			list := reader.api(t, "GET", url, nil, 200)["data"].([]any)
+			key := "id"
+			if strings.Contains(url, "chapters") {
+				key = "group_id"
+			}
+			for i, id := range want {
+				if list[i].(map[string]any)[key] != id {
+					t.Fatal(url, list)
+				}
+			}
+		}
+		for _, endpoint := range []string{"groups", "novels/1/groups"} {
+			matches := guest.api(t, "GET", endpoint+"?q="+url.QueryEscape(str(first["name"])), nil, 200)["data"].([]any)
+			if len(matches) != 1 || matches[0].(map[string]any)["id"] != first["id"] {
+				t.Fatal(matches)
+			}
+		}
+		if len(other.api(t, "GET", path, nil, 200)["data"].([]any)) != 0 {
+			t.Fatal("another account inherited the reader's ranking")
+		}
+		reader.api(t, "PUT", path, Row{"previous": want, "ids": []any{}}, 200)
+	})
+	t.Run("admin account lookup, activity isolation and repeat-safe wallet credits", func(t *testing.T) {
+		local := NewServer(s)
+		admin := browser(t, local, "admin")
+		member := browser(t, local, "reader")
+		staff := browser(t, local, "translator")
+		target := one("SELECT id FROM users WHERE username='reader'")
+		path := "/admin/users/" + str(target)
+		for _, cl := range []*client{member, staff} {
+			cl.get(t, "/admin/users", 403)
+			cl.get(t, path, 403)
+			cl.form(t, path+"/credits", url.Values{}, 403)
+		}
+		if html := admin.get(t, "/admin/users?q=reader", 200); !strings.Contains(html, path) {
+			t.Fatal("reader not found in search")
+		}
+		for _, section := range []string{"purchases", "orders", "topups", "wallet", "series", "reading", "visits", "logins"} {
+			html := admin.get(t, path+"?section="+section, 200)
+			if !strings.Contains(html, "reader") || strings.Contains(html, "ZgotmplZ") {
+				t.Fatal(section)
+			}
+		}
+		if html := admin.get(t, path+"?section=logins", 200); !strings.Contains(html, "ورود موفق") {
+			t.Fatal("missing login")
+		}
+		reader.api(t, "GET", fmt.Sprintf("translations/%d/content?format=segments", free), nil, 200)
+		if len(q.rows("SELECT id FROM go_read_visits WHERE user_id=? AND translation_id=?", target, free)) == 0 {
+			t.Fatal("missing read visit")
+		}
+		before := num(reader.api(t, "GET", "wallet", nil, 200)["balance"])
+		form := url.Values{"operation": {"1cc842fe-85ff-4005-97af-ccf14ea9778a"}, "coins": {"25"}, "reason": {"Test event credit"}}
+		admin.form(t, path+"/credits", form, 303)
+		admin.form(t, path+"/credits", form, 303)
+		form.Set("coins", "26")
+		admin.form(t, path+"/credits", form, 409)
+		form.Set("coins", "0")
+		admin.form(t, path+"/credits", form, 422)
+		if balance := num(reader.api(t, "GET", "wallet", nil, 200)["balance"]); balance != before+25 {
+			t.Fatal(balance, before)
+		}
+		if num(q.one("SELECT COUNT(*) AS n FROM audit_logs WHERE action='wallet.credit' AND subject=?", str(target))["n"]) != 1 {
+			t.Fatal("incorrect credit audit")
+		}
+		if !strings.Contains(admin.get(t, path+"?section=wallet", 200), "Test event credit") || strings.Contains(admin.get(t, path+"?section=topups", 200), "Test event credit") {
+			t.Fatal("incorrect coin purchase history")
+		}
+	})
+	t.Run("fixed format pricing survives editorial changes", func(t *testing.T) {
+		admin := browser(t, NewServer(s), "admin")
+		// Install a fresh, unpaid comic fixture and give the two formats distinct test rates.
+		if err := s.DemoComic(ctx); err != nil {
+			t.Fatal(err)
+		}
+		comic := one("SELECT p.id FROM projects p JOIN novels n ON n.id=p.novel_id WHERE n.slug='mobile-demo-comic'")
+		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"17"}}, 303)
+		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"25"}}, 409)
+		for _, f := range []struct{ project, price int64 }{{1, 10}, {comic, 17}} {
+			form := url.Values{"project_id": {str(f.project)}, "number": {"88"}, "title": {"Fixed rate sample"}, "body": {"sample"}, "state": {"published"}, "version": {"0"}, "paid": {"1"}}
+			w := admin.form(t, "/workspace", form, 303)
+			path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")
+			id := strings.TrimPrefix(path, "/workspace/")
+			if price := num(q.one("SELECT coin_price FROM translations WHERE id=?", id)["coin_price"]); price != f.price {
+				t.Fatal(price, f.price)
+			}
+			form.Set("version", "1")
+			form.Del("paid")
+			admin.form(t, path, form, 422)
+		}
+	})
+
 }
