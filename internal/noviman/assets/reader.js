@@ -29,22 +29,29 @@ if (reader) {
   size.addEventListener("input", apply);
   size.addEventListener("change", save);
   prose.addEventListener("click", () => reader.classList.toggle("hide-controls"));
-  if (signedIn) {
-    let timer, percent = 0, lastSent = -1;
-    function send() {
-      if (percent <= lastSent) return;
-      const sent = percent;
-      post("/progress/" + reader.dataset.translation, {percent: sent, position: true})
-        .then(ok => { if (ok) lastSent = Math.max(lastSent, sent); });
-    }
-    function progress() {
-      const box = prose.getBoundingClientRect();
-      percent = Math.min(100, Math.max(0, Math.round(100 * (innerHeight - box.top) / Math.max(1, box.height))));
+  const bar = document.querySelector("#progress");
+  let timer, percent = 0, lastSent = -1;
+  function send() {
+    if (!signedIn || percent <= lastSent) return;
+    const sent = percent;
+    post("/progress/" + reader.dataset.translation, {percent: sent, position: true, completed: true})
+      .then(ok => { if (ok) lastSent = Math.max(lastSent, sent); });
+  }
+  function progress() {
+    const box = prose.getBoundingClientRect();
+    percent = Math.min(100, Math.max(0, Math.round(100 * (innerHeight - box.top) / Math.max(1, box.height))));
+    bar.value = percent;
+    if (signedIn) {
       clearTimeout(timer);
       timer = setTimeout(send, 900);
     }
-    addEventListener("scroll", progress, {passive:true});
+  }
+  addEventListener("scroll", progress, {passive:true});
+  addEventListener("resize", progress);
+  if (window.ResizeObserver) new ResizeObserver(progress).observe(prose);
+  if (signedIn) {
     addEventListener("pagehide", send);
     send();
   }
+  progress();
 }

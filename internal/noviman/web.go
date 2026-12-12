@@ -83,7 +83,15 @@ func home(c *call) any {
 		sql += " AND created_at>=$1"
 		args = append(args, time.Now().UTC().AddDate(0, 0, -days))
 	}
-	p["popular"] = c.rows(scoredNovels(sql)+" ORDER BY metric.score DESC NULLS LAST,n.id DESC LIMIT 10", args...)
+	// The ranking only needs the cover and byline. Avoid counting chapters
+	// and aggregating ratings for every sidebar entry.
+	p["popular"] = c.rows("SELECT n.slug,n.title,n.author,n.cover FROM novels n LEFT JOIN ("+sql+" GROUP BY 1) metric ON metric.novel_id=n.id WHERE "+publicNovel+" ORDER BY metric.score DESC NULLS LAST,n.id DESC LIMIT 10", args...)
+	for i, n := range p["popular"].([]Row) {
+		n["rank"] = i + 1
+	}
+	if books := p["data"].([]Row); len(books) > 0 && c.pageNumber() == 1 {
+		p["spotlight"] = books[0]
+	}
 	byID := map[int64]Row{}
 	ids := []int64{}
 	for _, n := range p["data"].([]Row) {

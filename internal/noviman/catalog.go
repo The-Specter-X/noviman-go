@@ -16,7 +16,7 @@ const popularBooks = "SELECT novel_id, count(*) AS score FROM bookmarks WHERE ac
 const readersByNovel = "SELECT ch.novel_id, count(DISTINCT p.user_id) AS score FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.completed_at IS NOT NULL"
 const buyersByNovel = "SELECT ch.novel_id, count(DISTINCT e.user_id) AS score FROM entitlements e JOIN translations t ON t.id=e.translation_id JOIN chapters ch ON ch.id=t.chapter_id"
 const ratingsByNovel = "SELECT novel_id, (sum(score)+140.0)/(count(*)+20) AS score FROM ratings"
-const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,(SELECT COUNT(DISTINCT ch.id)" + chaptersOf + ") AS chapters,(SELECT MAX(ch.number)" + chaptersOf + ") AS latest_chapter,(SELECT AVG(score)::double precision FROM ratings WHERE novel_id=n.id) AS rating"
+const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,n.format,(SELECT COUNT(DISTINCT ch.id)" + chaptersOf + ") AS chapters,(SELECT MAX(ch.number)" + chaptersOf + ") AS latest_chapter,(SELECT AVG(score)::double precision FROM ratings WHERE novel_id=n.id) AS rating"
 const novelQuery = "SELECT " + novelFields + " FROM novels n WHERE " + publicNovel
 const variantJoins = " FROM translations t JOIN chapters ch ON t.chapter_id=ch.id JOIN novels n ON n.id=ch.novel_id JOIN translation_groups g ON g.id=t.group_id"
 const variants = variantJoins + " WHERE " + published + " AND " + publicNovel

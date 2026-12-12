@@ -1,7 +1,47 @@
 {{define "layout"}}<!doctype html>
-<html dir="rtl" lang="fa"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="csrf-token" content="{{.csrf}}"><title>{{with .title}}{{.}} · {{end}}نویمَن</title><link rel="stylesheet" href="/assets/site.css"><script defer src="/assets/reader.js"></script></head>
-<body><a class="skip" href="#main">رفتن به محتوا</a><header><nav><a class="brand" href="/">نویمَن</a><a href="/browse">مرور رمان‌ها</a><a href="/rankings">رتبه‌بندی</a><a href="/translators">مترجمان</a><a href="/store">فروشگاه</a>{{if .user}}<a href="/reading-list">فهرست مطالعه</a><a href="/account">{{.user.username}}</a>{{else}}<a href="/login">ورود</a>{{end}}</nav></header>
-<main id="main">{{if .message}}<h1>{{.title}}</h1><p>{{.message}}</p>{{else}}{{template "screens" .}}{{end}}
-<nav class="pager">{{with .prev}}<a href="{{.}}">صفحهٔ قبل</a>{{end}}{{if .more}}<a href="{{.next}}">صفحهٔ بعد</a>{{end}}</nav></main>
-<footer><a href="/pages/about">دربارهٔ نویمَن</a><a href="/pages/rules">قوانین</a><a href="/pages/privacy">حریم خصوصی</a><a href="/pages/faq">پرسش‌های متداول</a><a href="/tickets">پشتیبانی</a></footer></body></html>{{end}}
+<html dir="rtl" lang="fa">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1522">
+  <meta name="csrf-token" content="{{.csrf}}">
+  <title>{{with .title}}{{.}} · {{end}}نویمَن</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/emblem.svg">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer src="/assets/reader.js"></script>
+</head>
+<body data-view="{{.view}}">
+<a class="skip" href="#main">رفتن به محتوا</a>
+<header><nav aria-label="پیمایش اصلی">
+  <a class="brand" href="/"><img src="/assets/emblem.svg" width="38" height="38" alt="">نویمَن</a>
+  <div class="sections">
+    <a href="/" {{if eq .view "home"}}aria-current="page"{{end}}>خانه</a>
+    <a href="/browse" {{if eq .view "browse"}}aria-current="page"{{end}}>مرور آثار</a>
+    <a href="/rankings" {{if eq .view "rankings"}}aria-current="page"{{end}}>رتبه‌بندی</a>
+    <a href="/translators" {{if eq .view "groups"}}aria-current="page"{{end}}>مترجمان</a>
+    <a href="/store" {{if eq .view "store"}}aria-current="page"{{end}}>فروشگاه</a>
+    {{if .user}}<a href="/reading-list" {{if eq .view "library"}}aria-current="page"{{end}}>فهرست مطالعه</a>{{end}}
+  </div>
+  <div class="nav-tools">
+    {{if eq .view "home"}}<form action="/browse" role="search">
+      <input type="search" name="q" maxlength="120" placeholder="جست‌وجوی اثر یا نویسنده" aria-label="جست‌وجوی اثر یا نویسنده">
+      <button aria-label="جست‌وجو">{{template "searchIcon"}}</button>
+    </form>{{else if ne .view "browse"}}<a class="search-link" href="/browse" aria-label="جست‌وجو">{{template "searchIcon"}}</a>{{end}}
+    <a class="identity" href="{{if .user}}/account{{else}}/login{{end}}">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="7" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+      {{if .user}}<bdi>{{.user.username}}</bdi>{{else}}ورود{{end}}
+    </a>
+  </div>
+</nav></header>
+<main id="main">
+  {{if .message}}<h1>{{.title}}</h1><p role="status">{{.message}}</p>{{else}}{{template "screens" .}}{{end}}
+  {{if or .prev .more}}<nav class="pager" aria-label="صفحه‌ها">{{with .prev}}<a rel="prev" href="{{.}}">صفحهٔ قبل</a>{{end}}{{if .more}}<a rel="next" href="{{.next}}">صفحهٔ بعد</a>{{end}}</nav>{{end}}
+</main>
+<footer><nav aria-label="پیوندهای پایین صفحه">
+  <a class="brand" href="/"><img src="/assets/emblem.svg" width="30" height="30" alt="">نویمَن</a>
+  <a href="/pages/about">دربارهٔ نویمَن</a><a href="/pages/rules">قوانین</a><a href="/pages/privacy">حریم خصوصی</a><a href="/pages/faq">پرسش‌های متداول</a><a href="/tickets">پشتیبانی</a>
+</nav></footer>
+</body></html>{{end}}
+
+{{define "searchIcon"}}<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>{{end}}
 {{define "csrf"}}<input type="hidden" name="_token" value="{{.csrf}}">{{end}}
