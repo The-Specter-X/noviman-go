@@ -136,7 +136,7 @@ func testStore(t *testing.T) *Store {
 	if err != nil || (u.Scheme != "postgresql" && u.Scheme != "postgres") {
 		t.Fatal("NOVIMAN_TEST_DSN must be a PostgreSQL URL")
 	}
-	cfg := Config{MFAKey: make([]byte, 32), DSN: dsn, DataDir: t.TempDir(), Origin: "http://127.0.0.1:8000"}
+	cfg := Config{MFAKey: make([]byte, 32), DSN: dsn, DataDir: t.TempDir()}
 	admin, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestPlatform(t *testing.T) {
 	paid := one("SELECT translation_id AS id FROM entitlements LIMIT 1")
 	locked := one("SELECT t.id"+variants+" AND ch.number=4 AND n.slug='city-of-last-stars' AND t.id<>$1 LIMIT 1", paid)
 	t.Run("public pages and catalog types", func(t *testing.T) {
-		for _, p := range []string{"/", "/?page=2", "/browse?sort=rating", "/rankings?sort=buyers", "/rankings?type=groups", "/translators/mahnevis", slug, slug + "/chapter/1", "/store", "/register", "/forgot-password", "/pages/faq", "/comments/1"} {
+		for _, p := range []string{"/", "/?page=2", "/browse?sort=rating", "/rankings?sort=buyers", "/rankings?type=groups", "/translators/mahnevis", slug, slug + "/chapter/1", "/store", "/register", "/pages/faq", "/comments/1"} {
 			guest.get(t, p, 200)
 		}
 		for _, p := range []string{"releases", "rankings?sort=readers", "novels?q=شهر", "filters", "groups", "groups/1", "novels/1/chapters?after=1", "novels/1/chapters?before=4", "novels/1/discussion"} {
@@ -332,12 +332,11 @@ func TestPlatform(t *testing.T) {
 		reader.api(t, "PUT", "novels/1/bookmark", Row{"group_id": 999999}, 422)
 		reader.api(t, "PUT", "novels/1/bookmark", Row{"active": true, "group_id": 1}, 200)
 		reader.api(t, "PUT", "groups/1/follow", Row{"active": true}, 204)
-		reader.api(t, "POST", "tickets", Row{"subject": "request", "body": "private question"}, 204)
+		reader.api(t, "POST", "tickets", Row{"subject": "request", "body": "private question"}, 201)
 		id := one("SELECT id FROM tickets WHERE subject='request'")
 		request := httptest.NewRequest("POST", "/api/v1/tickets", strings.NewReader(`{"subject":"mobile ticket","body":"from the app"}`))
 		request.Header.Set("Authorization", "Bearer "+reader.token)
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Prefer", "return=representation")
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, request)
 		status(t, w, 201)
@@ -456,16 +455,14 @@ func TestPlatform(t *testing.T) {
 		dir := t.TempDir()
 		img := image.NewRGBA(image.Rect(0, 0, 32, 1800))
 		img.Set(0, 0, color.White)
-		f, e := os.Create(filepath.Join(dir, "1.png"))
-		if e != nil {
-			t.Fatal(e)
+		for i := 1; i <= 2; i++ {
+			if err := saveWebP(filepath.Join(dir, fmt.Sprintf("%d.webp", i)), img.SubImage(image.Rect(0, 0, 32, 900))); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if e = png.Encode(f, img); e != nil {
-			t.Fatal(e)
-		}
-		f.Close()
-		if e = s.ImportComic(ctx, paid, dir); e != nil {
-			t.Fatal(e)
+		q.exec("UPDATE novels SET format='comic' WHERE id=1")
+		if err := s.ImportComic(ctx, paid, dir); err != nil {
+			t.Fatal(err)
 		}
 		uri := fmt.Sprintf("translations/%d/content", paid)
 		reader.api(t, "GET", uri, nil, 406)
@@ -514,67 +511,25 @@ func TestPlatform(t *testing.T) {
 			t.Fatal(out)
 		}
 	})
-	t.Run("register verify recover and revoke devices", func(t *testing.T) {
+	t.Run("register change email and revoke devices", func(t *testing.T) {
 		c := &client{server: srv}
 		pass := "New-password-123"
 		c.api(t, "POST", "register", Row{"username": "HELLO", "email": "HELLO@example.test", "password": pass, "password_confirmation": pass, "role": "admin"}, 201)
 		c.token = str(c.api(t, "POST", "session", Row{"login": "hello", "password": pass}, 200)["token"])
-		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 403)
-		link := func(kind string) string {
-			t.Helper()
-			files, e := filepath.Glob(filepath.Join(s.Config.DataDir, "mail", "*.txt"))
-			if e != nil {
-				t.Fatal(e)
-			}
-			for _, p := range files {
-				b, _ := os.ReadFile(p)
-				for _, line := range strings.Split(string(b), "\n") {
-					if strings.Contains(line, kind) {
-						u, e := url.Parse(line)
-						if e != nil {
-							t.Fatal(e)
-						}
-						return u.RequestURI()
-					}
-				}
-			}
-			t.Fatalf("no %s mail", kind)
-			return ""
-		}
-		b := &client{server: srv}
-		verify := link("/verify-email/")
-		b.get(t, verify, 200)
-		b.get(t, verify, 422)
 		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 204)
 		c.api(t, "PUT", "account", Row{"action": "phone", "phone": "+989123456789", "current_password": pass}, 204)
 		change := Row{"action": "email", "email": "new-address@example.test", "current_password": "incorrect"}
 		c.api(t, "PUT", "account", change, 403)
 		change["current_password"] = pass
 		c.api(t, "PUT", "account", change, 204)
-		pending := c.api(t, "GET", "account", nil, 200)
-		if pending["pending_email"] != change["email"] || pending["email"] != "hello@example.test" {
-			t.Fatal(pending)
-		}
-		confirm := link("/account/confirm-email/")
-		wrong := browser(t, srv, "translator")
-		wrong.form(t, confirm, url.Values{}, 403)
-		b.get(t, confirm, 200)
-		if email := c.api(t, "GET", "account", nil, 200)["email"]; email != pending["email"] {
-			t.Fatal("a link preview changed the email")
-		}
-		b.form(t, confirm, url.Values{}, 200)
-		b.form(t, confirm, url.Values{}, 422)
 		updated := c.api(t, "GET", "account", nil, 200)
-		if updated["email"] != change["email"] || updated["pending_email"] != nil || updated["verified"] != true {
+		if updated["email"] != change["email"] {
 			t.Fatal(updated)
 		}
-		c.api(t, "POST", "recovery", Row{"email": change["email"]}, 204)
-		reset := link("/reset-password/")
-		u, _ := url.Parse(reset)
-		b.get(t, reset, 200)
-		data := url.Values{"email": {"new-address@example.test"}, "token": {filepath.Base(u.Path)}, "password": {"Changed-pass-456"}, "password_confirmation": {"Changed-pass-456"}}
-		b.form(t, "/reset-password", data, 303)
-		b.form(t, "/reset-password", data, 422)
+		otherClient := &client{server: NewServer(s)}
+		otherClient.api(t, "POST", "session", Row{"login": "hello@example.test", "password": pass}, 401)
+		otherClient.api(t, "POST", "session", Row{"login": change["email"], "password": pass}, 200)
+		c.api(t, "PUT", "account", Row{"action": "password", "current_password": pass, "password": "Changed-pass-456", "password_confirmation": "Changed-pass-456"}, 204)
 		c.api(t, "GET", "account", nil, 401)
 	})
 	t.Run("coin unlock quotes, consent and idempotency", func(t *testing.T) {
@@ -749,6 +704,11 @@ func TestPlatform(t *testing.T) {
 		novelProject := one("SELECT p.id FROM projects p JOIN novels n ON n.id=p.novel_id WHERE n.format='novel' ORDER BY p.id LIMIT 1")
 		for _, f := range []struct{ project, price int64 }{{novelProject, 10}, {comic, 17}} {
 			form := url.Values{"project_id": {str(f.project)}, "number": {"88"}, "title": {"Fixed rate sample"}, "body": {"sample"}, "state": {"published"}, "version": {"0"}, "paid": {"1"}}
+			if f.project == comic {
+				form.Del("body")
+				admin.form(t, "/workspace", form, 422)
+				form.Set("state", "draft")
+			}
 			w := admin.form(t, "/workspace", form, 303)
 			path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")
 			id := strings.TrimPrefix(path, "/workspace/")
@@ -756,6 +716,20 @@ func TestPlatform(t *testing.T) {
 				t.Fatal(price, f.price)
 			}
 			form.Set("version", "1")
+			if f.project == comic {
+				staged := t.TempDir()
+				if err := saveWebP(filepath.Join(staged, "1.webp"), image.NewRGBA(image.Rect(0, 0, 10, 20))); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.ImportComic(ctx, num(id), staged); err != nil {
+					t.Fatal(err)
+				}
+				form.Set("version", "2")
+				form.Set("state", "published")
+				admin.form(t, path, form, 303)
+				q.one("SELECT 1 FROM comic_segments WHERE translation_id=$1 AND revision=3", id)
+				form.Set("version", "3")
+			}
 			form.Del("paid")
 			admin.form(t, path, form, 422)
 		}

@@ -9,10 +9,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [17, 18, 19]
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: noviman
           POSTGRES_PASSWORD: ci-local

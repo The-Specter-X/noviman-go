@@ -68,7 +68,7 @@ func snapshot(p Row) Row {
 	return r
 }
 
-// Old clients and web progress have only a whole-second timestamp.
+// Browser progress has whole-second precision, device anchors use milliseconds.
 func openedMillis(p Row) int64 {
 	stamp, _ := time.Parse(time.DateTime, str(p["opened_at"]))
 	ms := num(jsonMap(p["anchor"])["opened_ms"])
@@ -300,13 +300,12 @@ func tickets(c *call) any {
 	if !c.api {
 		return redirect("/tickets/" + ref)
 	}
-	if t == nil && (c.r.Header.Get("Prefer") == "return=representation" || c.form["operation"] != nil) {
+	if t == nil {
 		row := c.one("SELECT id,reference,subject,status FROM tickets WHERE id=$1 AND user_id=$2", id, c.uid)
 		row["status"] = ticketStates[str(row["status"])]
 		if !replayed {
 			c.status = 201
 		}
-		c.w.Header().Set("Preference-Applied", "return=representation")
 		c.w.Header().Set("Location", fmt.Sprintf("/api/v1/tickets/%d", id))
 		return row
 	}

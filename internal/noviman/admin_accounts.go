@@ -28,7 +28,7 @@ const chapterLabels = "h.novel_id,h.novel,h.number,h.team,h.title"
 
 func adminUser(c *call) any {
 	id := c.id()
-	user := c.one("SELECT id,name,username,email,phone,created_at,role,email_verified_at FROM users WHERE id=$1", id)
+	user := c.one("SELECT id,name,username,email,phone,created_at,role FROM users WHERE id=$1", id)
 	section := c.r.URL.Query().Get("section")
 	args := []any{id}
 	var sql string

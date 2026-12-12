@@ -11,7 +11,7 @@
 <p>ایمیل <bdi>{{.member.email}}</bdi> · تلفن <bdi>{{with .member.phone}}{{.}}{{else}}ثبت نشده{{end}}</bdi></p><strong>موجودی {{.balance}} سکه</strong>
 {{if ne .member.role "admin"}}
 <details><summary>دسترسی کارکنان</summary>
-{{if not .mfaReady}}<p>ابتدا کاربر باید ایمیل را تأیید و ورود دومرحله‌ای کارکنان را در حساب خود تنظیم کند.</p>{{end}}
+{{if not .mfaReady}}<p>ابتدا کاربر باید ورود دومرحله‌ای کارکنان را در حساب خود تنظیم کند.</p>{{end}}
 <form method="post" action="/admin/users/{{.member.id}}/staff">
 {{template "csrf" .}}
 <label><input type="checkbox" name="comments" {{if .member.comments}}checked{{end}}>مدیریت دیدگاه‌ها</label>

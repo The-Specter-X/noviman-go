@@ -29,8 +29,14 @@ func run() error {
 		cmd = os.Args[1]
 	}
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {
-		fmt.Println("noviman [serve | make-admin USERNAME | rotate-staff-key USERNAME | migrate | seed-demo | demo-comic | publish-due | import-comic TRANSLATION_ID DIRECTORY]")
+		fmt.Println("noviman [serve | make-admin USERNAME | rotate-staff-key USERNAME | migrate | seed-demo | demo-comic | publish-due | prepare-comic INPUT_DIR OUTPUT_DIR | register-comic TRANSLATION_ID MANIFEST | import-comic TRANSLATION_ID DIRECTORY]")
 		return nil
+	}
+	if cmd == "prepare-comic" {
+		if len(os.Args) != 4 {
+			return errors.New("usage: noviman prepare-comic INPUT_DIR OUTPUT_DIR")
+		}
+		return noviman.PrepareComic(os.Args[2], os.Args[3])
 	}
 	listen := env("NOVIMAN_LISTEN", "127.0.0.1:8000")
 	origin := env("NOVIMAN_ORIGIN", "http://127.0.0.1:8000")
@@ -47,25 +53,15 @@ func run() error {
 	if err != nil || len(key) != 0 && len(key) != 32 {
 		return errors.New("NOVIMAN_MFA_KEY must be 32 bytes in hex")
 	}
-	var sender noviman.MailSender
-	if cmd == "serve" {
-		sender, err = noviman.SMTP(os.Getenv("NOVIMAN_SMTP_ADDR"), os.Getenv("NOVIMAN_SMTP_FROM"), os.Getenv("NOVIMAN_SMTP_USER"), os.Getenv("NOVIMAN_SMTP_PASSWORD"))
-		if err != nil {
-			return err
-		}
-		if sender != nil && (len(key) != 32 || u.Scheme != "https") {
-			return errors.New("SMTP delivery requires NOVIMAN_MFA_KEY and HTTPS NOVIMAN_ORIGIN")
-		}
-		if sender == nil && prod {
-			log.Print("SMTP is not configured. Account messages will only be written to the private mail directory.")
-		}
+	host, err := noviman.NewComicHost(os.Getenv("NOVIMAN_COMIC_ORIGIN"), os.Getenv("NOVIMAN_COMIC_SECRET"))
+	if err != nil {
+		return err
 	}
 	s, e := noviman.Open(noviman.Config{
-		SendMail:       sender,
+		ComicHost:      host,
 		MFAKey:         key,
 		DSN:            os.Getenv("NOVIMAN_DSN"),
 		DataDir:        env("NOVIMAN_DATA", "var"),
-		Origin:         origin,
 		Production:     prod,
 		TrustedProxies: proxies,
 	})
@@ -112,13 +108,16 @@ func run() error {
 			log.Printf("published %d translations", n)
 		}
 		return e
-	case "import-comic":
+	case "import-comic", "register-comic":
 		if len(os.Args) != 4 {
-			return errors.New("usage: noviman import-comic TRANSLATION_ID DIRECTORY")
+			return fmt.Errorf("usage: noviman %s TRANSLATION_ID DIRECTORY_OR_MANIFEST", cmd)
 		}
 		id, e := strconv.ParseInt(os.Args[2], 10, 64)
 		if e != nil || id < 1 {
 			return errors.New("invalid translation id")
+		}
+		if cmd == "register-comic" {
+			return s.RegisterComic(ctx, id, os.Args[3])
 		}
 		return s.ImportComic(ctx, id, os.Args[3])
 	case "serve":
@@ -130,28 +129,8 @@ func run() error {
 func serve(ctx context.Context, s *noviman.Store, addr string) error {
 	srv := &http.Server{Addr: addr, Handler: noviman.NewServer(s), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 90 * time.Second}
 	workerCtx, stop := context.WithCancel(ctx)
-	mailDone := make(chan struct{})
-	go func() {
-		defer close(mailDone)
-		if s.Config.SendMail == nil {
-			return
-		}
-		for workerCtx.Err() == nil {
-			sent, err := s.DeliverMail(workerCtx)
-			if err != nil {
-				log.Print("account mail delivery pending, check mail configuration and database connectivity")
-			}
-			if !sent {
-				select {
-				case <-workerCtx.Done():
-					return
-				case <-time.After(2 * time.Second):
-				}
-			}
-		}
-	}()
 	done := make(chan struct{})
-	defer func() { stop(); <-done; <-mailDone }()
+	defer func() { stop(); <-done }()
 	go func() {
 		defer close(done)
 		delivery := time.NewTicker(3 * time.Second)
@@ -173,10 +152,8 @@ func serve(ctx context.Context, s *noviman.Store, addr string) error {
 				if _, e := s.PublishDue(workerCtx); e != nil {
 					log.Printf("scheduled publishing: %v", e)
 				}
-				for _, table := range []string{"sessions", "mail_links"} {
-					if _, e := s.DB.ExecContext(workerCtx, "DELETE FROM "+table+" WHERE expires<=now()"); e != nil {
-						log.Print(e)
-					}
+				if _, e := s.DB.ExecContext(workerCtx, "DELETE FROM sessions WHERE expires<=now()"); e != nil {
+					log.Print(e)
 				}
 			}
 		}

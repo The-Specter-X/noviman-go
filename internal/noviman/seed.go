@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"golang.org/x/crypto/bcrypt"
 	"strings"
 	"time"
 )
@@ -33,8 +32,7 @@ func (s *Store) SeedDemo(ctx context.Context) (err error) {
 		Titles, Paragraphs []string
 	}
 	check(json.Unmarshal(demoJSON, &sample))
-	hash, e := bcrypt.GenerateFromPassword([]byte("Noviman-demo-2026!"), bcrypt.DefaultCost)
-	check(e)
+	const demoPassword = "Noviman-demo-2026!"
 	s.transaction(ctx, func(q queries) {
 		q.exec("SELECT pg_advisory_xact_lock(779110821)")
 		require(q.find("SELECT id FROM users UNION SELECT id FROM novels UNION SELECT id FROM translation_groups LIMIT 1") == nil, 409, "demo setup requires an empty database")
@@ -44,12 +42,12 @@ func (s *Store) SeedDemo(ctx context.Context) (err error) {
 			if name == "admin" {
 				role = name
 			}
-			ids[name] = q.insert("INSERT INTO users(name,username,email,password,role,email_verified_at) VALUES($1,$2,$3,$4,$5,$6)", name, name, name+"@example.test", string(hash), role, now())
+			ids[name] = q.insert("INSERT INTO users(name,username,email,password,role) VALUES($1,$2,$3,$4,$5)", name, name, name+"@example.test", passwordHash(demoPassword), role)
 		}
 		readers := []int64{ids["reader"]}
 		for i := 1; i <= 36; i++ {
 			name := fmt.Sprintf("demo_%d", i)
-			readers = append(readers, q.insert("INSERT INTO users(name,username,email,password,email_verified_at) VALUES($1,$2,$3,$4,$5)", name, name, name+"@example.test", string(hash), now()))
+			readers = append(readers, q.insert("INSERT INTO users(name,username,email,password) VALUES($1,$2,$3,$4)", name, name, name+"@example.test", passwordHash(demoPassword)))
 		}
 		var groups []int64
 		for i, name := range []string{"ماه‌نویس", "سپیده", "ققنوس"} {
@@ -94,7 +92,7 @@ func (s *Store) SeedDemo(ctx context.Context) (err error) {
 					}
 					t := q.insert("INSERT INTO translations(chapter_id,group_id,title,body,coin_price,state,published_at) VALUES($1,$2,$3,$4,$5,'published',$6)", ch, g, sample.Titles[number-1], strings.Join(sample.Paragraphs, "\n\n"), price, released.Add(-time.Duration(count-number)*8*time.Hour).Format(time.DateTime))
 					if i == 0 && j == 0 && number == 4 {
-						q.exec("INSERT INTO entitlements(user_id,translation_id) VALUES($1,$2)", ids["reader"], t)
+						q.exec("INSERT INTO entitlements(user_id,translation_id,source) VALUES($1,$2,'demo')", ids["reader"], t)
 					}
 					if i == 0 && j == 0 && number == 1 {
 						q.exec("INSERT INTO reading_progress(user_id,translation_id,percent,opened_at,completed_at) VALUES($1,$2,100,$3,$4)", ids["reader"], t, now(), now())
@@ -129,7 +127,7 @@ func (s *Store) SeedDemo(ctx context.Context) (err error) {
 				}
 			}
 		}
-		q.exec("INSERT INTO wallet_entries(user_id,coins,description) VALUES($1,120,$2)", ids["reader"], "موجودی نمونه")
+		q.exec("INSERT INTO wallet_entries(user_id,coins,description,source) VALUES($1,120,$2,'demo')", ids["reader"], "موجودی نمونه")
 		id := q.insert("INSERT INTO tickets(reference,user_id,subject) VALUES('NV-DEMO000001',$1,$2)", ids["reader"], "پرسش دربارهٔ ترجمه")
 		q.exec("INSERT INTO ticket_messages(ticket_id,user_id,body) VALUES($1,$2,$3)", id, ids["reader"], "چطور گروه ترجمه را تغییر بدهم؟")
 		q.exec("UPDATE chapter_rates SET coins=10 WHERE kind='novel' AND coins IS NULL")
