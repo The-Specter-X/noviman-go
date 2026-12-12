@@ -11,7 +11,7 @@ const commentFields = "SELECT co.id,co.user_id,co.novel_id,co.translation_id,co.
 const visibleComment = publicNovel + " AND co.hidden_at IS NULL AND (co.parent_id IS NULL OR EXISTS(SELECT 1 FROM comments parent WHERE parent.id=co.parent_id AND parent.hidden_at IS NULL)) AND (co.translation_id IS NULL OR EXISTS(SELECT 1 FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE t.id=co.translation_id AND ch.novel_id=co.novel_id AND " + published + "))"
 
 func (c *call) comment(id any) Row {
-	r := c.one(commentFields+visibleComment+" AND co.id=?", id)
+	r := c.one(commentFields+visibleComment+" AND co.id=$1", id)
 	if r["translation_id"] != nil {
 		c.admission(num(r["translation_id"]))
 	}
@@ -36,7 +36,7 @@ func (c *call) presentComments(rows []Row) {
 }
 func discussion(c *call) any {
 	n := c.id()
-	c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", n)
+	c.one("SELECT id FROM published_novels WHERE id=$1", n)
 	args := []any{n}
 	scope := " AND co.translation_id IS NULL"
 	typ := "novel"
@@ -44,7 +44,7 @@ func discussion(c *call) any {
 	q := c.r.URL.Query()
 	if t := q.Get("translation"); t != "" {
 		translation := c.discussionTranslation(n, t)
-		scope = " AND co.translation_id=?"
+		scope = " AND co.translation_id=$2"
 		args = append(args, t)
 		typ = "chapter"
 		target = num(translation["chapter_id"])
@@ -53,12 +53,12 @@ func discussion(c *call) any {
 	if typ == "novel" && q.Get("tab") == "reviews" {
 		kind = "review"
 	}
-	args = append(args, kind)
+	kindParam := bind(&args, kind)
 	order := map[string]string{"old": "co.created_at,co.id", "new": "co.created_at DESC,co.id DESC"}[q.Get("discussion")]
 	if order == "" {
 		order = "likes DESC,co.created_at DESC,co.id DESC"
 	}
-	p := c.page(commentFields+visibleComment+" AND co.novel_id=?"+scope+" AND co.kind=? AND co.parent_id IS NULL ORDER BY "+order, args, 20)
+	p := c.page(commentFields+visibleComment+" AND co.novel_id=$1"+scope+" AND co.kind="+kindParam+" AND co.parent_id IS NULL ORDER BY "+order, args, 20)
 	c.presentComments(p["data"].([]Row))
 	c.reactionSummary(typ, map[int64]Row{target: p})
 	p["emoji"] = emoji
@@ -68,25 +68,25 @@ func discussion(c *call) any {
 }
 func replies(c *call) any {
 	root := c.comment(c.id())
-	p := c.page(commentFields+visibleComment+" AND co.parent_id=? ORDER BY co.created_at,co.id", []any{c.id()}, 20)
+	p := c.page(commentFields+visibleComment+" AND co.parent_id=$1 ORDER BY co.created_at,co.id", []any{c.id()}, 20)
 	c.presentComments(p["data"].([]Row))
 	if !c.api {
 		c.presentComments([]Row{root})
 		p["root"] = root
-		p["novelSlug"] = c.one("SELECT slug FROM novels WHERE id=?", root["novel_id"])["slug"]
+		p["novelSlug"] = c.one("SELECT slug FROM novels WHERE id=$1", root["novel_id"])["slug"]
 	}
 	return p
 }
 func rateNovel(c *call) any {
 	score := c.int("score", 1, 10)
 	id := c.id()
-	c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", id)
+	c.one("SELECT id FROM published_novels WHERE id=$1", id)
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		if c.find("SELECT id FROM ratings WHERE user_id=? AND novel_id=?", c.uid, id) == nil {
-			c.exec("INSERT INTO ratings(user_id,novel_id,score,created_at,updated_at) VALUES(?,?,?,?,?)", c.uid, id, score, now(), now())
+		if c.find("SELECT id FROM ratings WHERE user_id=$1 AND novel_id=$2", c.uid, id) == nil {
+			c.exec("INSERT INTO ratings(user_id,novel_id,score,created_at,updated_at) VALUES($1,$2,$3,$4,$5)", c.uid, id, score, now(), now())
 		} else {
-			c.exec("UPDATE ratings SET score=?,updated_at=? WHERE user_id=? AND novel_id=?", score, now(), c.uid, id)
+			c.exec("UPDATE ratings SET score=$1,updated_at=$2 WHERE user_id=$3 AND novel_id=$4", score, now(), c.uid, id)
 		}
 	})
 	return nil
@@ -95,13 +95,13 @@ func (c *call) reactionSummary(typ string, targets map[int64]Row) {
 	if len(targets) == 0 {
 		return
 	}
-	args := []any{c.uid, typ}
+	ids := make([]int64, 0, len(targets))
 	for id, row := range targets {
-		args = append(args, id)
+		ids = append(ids, id)
 		row["reactions"] = Row{}
 		row["my_reaction"] = nil
 	}
-	for _, r := range c.rows("SELECT target_id,emoji,COUNT(*) AS total,MAX(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS mine FROM reactions WHERE target_type=? AND target_id IN ("+marks(len(targets))+") GROUP BY target_id,emoji", args...) {
+	for _, r := range c.rows("SELECT target_id,emoji,COUNT(*) AS total,MAX(CASE WHEN user_id=$1 THEN 1 ELSE 0 END) AS mine FROM reactions WHERE target_type=$2 AND target_id = ANY($3) GROUP BY target_id,emoji", c.uid, typ, ids) {
 		row := targets[num(r["target_id"])]
 		row["reactions"].(Row)[str(r["emoji"])] = r["total"]
 		if flag(r["mine"]) {
@@ -117,27 +117,27 @@ func react(c *call) any {
 	_, supplied := c.form["emoji"]
 	require(supplied && (emoji[e] != "" || setting && e == ""), 422, "emoji")
 	if typ == "novel" {
-		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", target)
+		c.one("SELECT id FROM published_novels WHERE id=$1", target)
 	} else if typ == "post" {
-		c.one("SELECT id FROM go_group_posts WHERE id=?", target)
+		c.one("SELECT id FROM group_posts WHERE id=$1", target)
 	} else {
 		if v := c.form["translation_id"]; v != nil {
 			t := c.admission(integer(v, "translation_id", 1, 1<<60))
 			require(num(t["chapter_id"]) == target, 422, "target")
 		} else {
 			// Older clients send only a chapter ID for the shared chapter reaction.
-			c.one("SELECT ch.id"+variants+" AND ch.id=? AND (t.coin_price=0 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=?)) LIMIT 1", target, c.uid)
+			c.one("SELECT ch.id"+variants+" AND ch.id=$1 AND (t.coin_price=0 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=$2)) LIMIT 1", target, c.uid)
 		}
 	}
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		r := c.find("SELECT id,emoji FROM reactions WHERE user_id=? AND target_type=? AND target_id=?", c.uid, typ, target)
+		r := c.find("SELECT id,emoji FROM reactions WHERE user_id=$1 AND target_type=$2 AND target_id=$3", c.uid, typ, target)
 		if r == nil && e != "" {
-			c.exec("INSERT INTO reactions(user_id,target_type,target_id,emoji,created_at,updated_at) VALUES(?,?,?,?,?,?)", c.uid, typ, target, e, now(), now())
+			c.exec("INSERT INTO reactions(user_id,target_type,target_id,emoji,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6)", c.uid, typ, target, e, now(), now())
 		} else if r != nil && (e == "" || !setting && r["emoji"] == e) {
-			c.exec("DELETE FROM reactions WHERE id=?", r["id"])
+			c.exec("DELETE FROM reactions WHERE id=$1", r["id"])
 		} else if r != nil && r["emoji"] != e {
-			c.exec("UPDATE reactions SET emoji=?,updated_at=? WHERE id=?", e, now(), r["id"])
+			c.exec("UPDATE reactions SET emoji=$1,updated_at=$2 WHERE id=$3", e, now(), r["id"])
 		}
 	})
 	if setting {
@@ -170,7 +170,7 @@ func postComment(c *call) any {
 	var old string
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", n)
+		c.one("SELECT id FROM published_novels WHERE id=$1", n)
 		var translation, parent any
 		if v := c.form["translation_id"]; str(v) != "" {
 			translation = c.discussionTranslation(n, v)["id"]
@@ -184,22 +184,22 @@ func postComment(c *call) any {
 			}
 		}
 		if img != "" {
-			r := c.one("SELECT COUNT(*) AS total FROM comments WHERE user_id=? AND image IS NOT NULL AND created_at>=?", c.uid, time.Now().UTC().Add(-24*time.Hour).Format(time.DateTime))
+			r := c.one("SELECT COUNT(*) AS total FROM comments WHERE user_id=$1 AND image IS NOT NULL AND created_at>=$2", c.uid, time.Now().UTC().Add(-24*time.Hour).Format(time.DateTime))
 			require(num(r["total"]) < 20, 429, "سهمیهٔ تصویر تکمیل شد")
 		}
 		var author any
 		if kind == "review" {
 			require(parent == nil && translation == nil, 422, "review")
 			author = c.uid
-			r := c.find("SELECT id,image,hidden_at FROM comments WHERE review_author_id=? AND novel_id=?", author, n)
+			r := c.find("SELECT id,image,hidden_at FROM comments WHERE review_author_id=$1 AND novel_id=$2", author, n)
 			if r != nil {
 				require(r["hidden_at"] == nil, 403, "نقد در حال بررسی است")
 				old = str(r["image"])
-				c.exec("UPDATE comments SET body=?,spoiler=?,image=?,updated_at=? WHERE id=?", body, spoiler, nullable(img), now(), r["id"])
+				c.exec("UPDATE comments SET body=$1,spoiler=$2,image=$3,updated_at=$4 WHERE id=$5", body, spoiler, nullable(img), now(), r["id"])
 				return
 			}
 		}
-		c.exec("INSERT INTO comments(user_id,novel_id,translation_id,parent_id,review_author_id,kind,body,spoiler,image,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", c.uid, n, translation, parent, author, kind, body, spoiler, nullable(img), now(), now())
+		c.exec("INSERT INTO comments(user_id,novel_id,translation_id,parent_id,review_author_id,kind,body,spoiler,image,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", c.uid, n, translation, parent, author, kind, body, spoiler, nullable(img), now(), now())
 	})
 	committed = true
 	c.removeImage(old)
@@ -217,13 +217,13 @@ func vote(c *call) any {
 	require(num(co["user_id"]) != c.uid, 403, "رأی به دیدگاه خود مجاز نیست")
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		r := c.find("SELECT id,value FROM comment_votes WHERE user_id=? AND comment_id=?", c.uid, c.id())
+		r := c.find("SELECT id,value FROM comment_votes WHERE user_id=$1 AND comment_id=$2", c.uid, c.id())
 		if r == nil {
-			c.exec("INSERT INTO comment_votes(user_id,comment_id,value,created_at,updated_at) VALUES(?,?,?,?,?)", c.uid, c.id(), v, now(), now())
+			c.exec("INSERT INTO comment_votes(user_id,comment_id,value,created_at,updated_at) VALUES($1,$2,$3,$4,$5)", c.uid, c.id(), v, now(), now())
 		} else if num(r["value"]) == v {
-			c.exec("DELETE FROM comment_votes WHERE id=?", r["id"])
+			c.exec("DELETE FROM comment_votes WHERE id=$1", r["id"])
 		} else {
-			c.exec("UPDATE comment_votes SET value=?,updated_at=? WHERE id=?", v, now(), r["id"])
+			c.exec("UPDATE comment_votes SET value=$1,updated_at=$2 WHERE id=$3", v, now(), r["id"])
 		}
 	})
 	return nil
@@ -231,21 +231,13 @@ func vote(c *call) any {
 func report(c *call) any {
 	reason := c.text("reason", 500, true)
 	c.comment(c.id())
-	c.atomic(func() {
-		c.lockUser(c.uid)
-		r := c.find("SELECT id FROM reports WHERE user_id=? AND comment_id=?", c.uid, c.id())
-		if r == nil {
-			c.exec("INSERT INTO reports(user_id,comment_id,reason,created_at,updated_at) VALUES(?,?,?,?,?)", c.uid, c.id(), reason, now(), now())
-		} else {
-			c.exec("UPDATE reports SET reason=?,resolved_at=NULL,updated_at=? WHERE id=?", reason, now(), r["id"])
-		}
-	})
+	c.exec("INSERT INTO reports(user_id,comment_id,reason) VALUES($1,$2,$3) ON CONFLICT(user_id,comment_id) DO UPDATE SET reason=excluded.reason,resolved_at=NULL,updated_at=now()", c.uid, c.id(), reason)
 	return nil
 }
 func removeComment(c *call) any {
 	r := c.comment(c.id())
 	require(num(r["user_id"]) == c.uid || c.user["role"] == "admin", 403, "دسترسی مجاز نیست")
-	c.exec("UPDATE comments SET body=?,image=NULL,updated_at=? WHERE id=?", "این دیدگاه حذف شده است.", now(), c.id())
+	c.exec("UPDATE comments SET body=$1,image=NULL,updated_at=$2 WHERE id=$3", "این دیدگاه حذف شده است.", now(), c.id())
 	c.removeImage(str(r["image"]))
 	return nil
 }

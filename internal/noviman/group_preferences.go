@@ -7,7 +7,7 @@ import (
 
 // Keep chapter rows, the series picker, and the account directory in the same tie order.
 const followers = "(SELECT COUNT(*) FROM follows f WHERE f.group_id=g.id)"
-const preferenceOrder = "CASE WHEN gp.position IS NULL THEN 1 ELSE 0 END,gp.position,"
+const preferenceOrder = "gp.position NULLS LAST,"
 const groupOrder = followers + " DESC,g.name,g.id"
 
 func searchPattern(s string) string {
@@ -15,14 +15,14 @@ func searchPattern(s string) string {
 }
 
 func groupDirectory(c *call) any {
-	sql := "SELECT g.id,g.slug,g.name,g.bio," + followers + " AS follows_count FROM `groups` g"
+	sql := "SELECT g.id,g.slug,g.name,g.bio," + followers + " AS follows_count FROM translation_groups g"
 	args := []any{}
 	order := groupOrder
 	series := c.r.PathValue("id") != ""
 	if series {
 		id := c.id()
-		c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", id)
-		sql += " LEFT JOIN go_group_preferences gp ON gp.group_id=g.id AND gp.user_id=? WHERE EXISTS(SELECT 1 FROM translations t JOIN chapters ch ON t.chapter_id=ch.id WHERE t.group_id=g.id AND ch.novel_id=? AND " + published + ")"
+		c.one("SELECT id FROM published_novels WHERE id=$1", id)
+		sql += " LEFT JOIN group_preferences gp ON gp.group_id=g.id AND gp.user_id=$1 WHERE EXISTS(SELECT 1 FROM translations t JOIN chapters ch ON t.chapter_id=ch.id WHERE t.group_id=g.id AND ch.novel_id=$2 AND " + published + ")"
 		args = append(args, c.uid, id)
 		order = preferenceOrder + groupOrder
 	} else {
@@ -31,14 +31,13 @@ func groupDirectory(c *call) any {
 	word := strings.TrimSpace(c.r.URL.Query().Get("q"))
 	require(len([]rune(word)) <= 120, 422, "q")
 	for _, part := range strings.Fields(normalize(word)) {
-		sql += " AND LOWER(REPLACE(REPLACE(REPLACE(g.name,'ي','ی'),'ك','ک'),'‌',' ')) LIKE ? ESCAPE '!'"
-		args = append(args, searchPattern(part))
+		sql += " AND LOWER(REPLACE(REPLACE(REPLACE(g.name,'ي','ی'),'ك','ک'),'‌',' ')) LIKE " + bind(&args, searchPattern(part)) + " ESCAPE '!'"
 	}
 	return c.page(sql+" ORDER BY "+order, args, 24)
 }
 
 func (c *call) rankedGroups() []Row {
-	return c.rows("SELECT g.id,g.name FROM go_group_preferences p JOIN `groups` g ON g.id=p.group_id WHERE p.user_id=? ORDER BY p.position", c.uid)
+	return c.rows("SELECT g.id,g.name FROM group_preferences p JOIN translation_groups g ON g.id=p.group_id WHERE p.user_id=$1 ORDER BY p.position", c.uid)
 }
 
 func groupIDs(value any) []int64 {
@@ -72,10 +71,10 @@ func accountGroups(c *call) any {
 			return
 		}
 		require(slices.Equal(before, saved), 409, "اولویت‌های حساب تغییر کرده است")
-		c.exec("DELETE FROM go_group_preferences WHERE user_id=?", c.uid)
+		c.exec("DELETE FROM group_preferences WHERE user_id=$1", c.uid)
 		for i, id := range ids {
-			c.one("SELECT id FROM `groups` WHERE id=?", id)
-			c.exec("INSERT INTO go_group_preferences(user_id,group_id,position) VALUES(?,?,?)", c.uid, id, i+1)
+			c.one("SELECT id FROM translation_groups WHERE id=$1", id)
+			c.exec("INSERT INTO group_preferences(user_id,group_id,position) VALUES($1,$2,$3)", c.uid, id, i+1)
 		}
 		result = c.rankedGroups()
 	})

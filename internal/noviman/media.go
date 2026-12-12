@@ -85,7 +85,7 @@ func (c *call) uploadImage() string {
 func (s *Store) ImportComic(ctx context.Context, id int64, dir string) (err error) {
 	defer commandError(&err)
 	q := queries{ctx, s.DB}
-	v := num(q.one("SELECT version FROM translations WHERE id=?", id)["version"])
+	v := num(q.one("SELECT version FROM translations WHERE id=$1", id)["version"])
 	entries, e := os.ReadDir(dir)
 	check(e)
 	var names []string
@@ -133,15 +133,15 @@ func (s *Store) ImportComic(ctx context.Context, id int64, dir string) (err erro
 		}()
 	}
 	s.transaction(ctx, func(q queries) {
-		novel := q.one("SELECT ch.novel_id FROM chapters ch JOIN translations t ON ch.id=t.chapter_id WHERE t.id=?", id)["novel_id"]
-		q.exec("UPDATE novels SET id=id WHERE id=?", novel)
+		novel := q.one("SELECT ch.novel_id FROM chapters ch JOIN translations t ON ch.id=t.chapter_id WHERE t.id=$1", id)["novel_id"]
+		q.one("SELECT id FROM published_novels WHERE id=$1 FOR UPDATE", novel)
 		markComic(q, novel)
-		res := q.exec("UPDATE translations SET version=version+1,updated_at=? WHERE id=? AND version=?", now(), id, v)
+		res := q.exec("UPDATE translations SET version=version+1,updated_at=$1 WHERE id=$2 AND version=$3", now(), id, v)
 		n, e := res.RowsAffected()
 		check(e)
 		require(n == 1, 409, "translation changed during import")
 		for i, p := range panels {
-			q.exec("INSERT INTO mobile_comic_segments(translation_id,revision,position,width,height,file) VALUES(?,?,?,?,?,?)", id, v+1, i, p["w"], p["h"], p["file"])
+			q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file) VALUES($1,$2,$3,$4,$5,$6)", id, v+1, i, p["w"], p["h"], p["file"])
 		}
 	})
 	committed = true

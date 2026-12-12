@@ -22,35 +22,35 @@ func (s *Store) DemoComic(ctx context.Context) (err error) {
 		}
 	}()
 	s.transaction(ctx, func(q queries) {
-		q.exec("UPDATE go_migrations SET version=version WHERE version=1")
+		q.exec("SELECT pg_advisory_xact_lock(779110821)")
 		novel := q.find("SELECT id FROM novels WHERE slug='mobile-demo-comic'")
 		if novel == nil {
-			novel = Row{"id": q.insert("INSERT INTO novels(slug,title,author,synopsis,search_text,published_at,last_release_at) VALUES('mobile-demo-comic',?,?,?,?,?,?)", "آخرین نور · کمیک", "نویمَن", "سه تصویر از سفر شبانه در کوهستان.", "آخرین نور کمیک", now(), now())}
+			novel = Row{"id": q.insert("INSERT INTO novels(slug,title,author,synopsis,search_text,published_at,last_release_at) VALUES('mobile-demo-comic',$1,$2,$3,$4,$5,$6)", "آخرین نور · کمیک", "نویمَن", "سه تصویر از سفر شبانه در کوهستان.", "آخرین نور کمیک", now(), now())}
 		}
 		markComic(q, novel["id"])
-		group := q.find("SELECT id FROM `groups` WHERE slug='mobile-demo-studio'")
+		group := q.find("SELECT id FROM translation_groups WHERE slug='mobile-demo-studio'")
 		if group == nil {
-			group = Row{"id": q.insert("INSERT INTO `groups`(slug,name,bio) VALUES('mobile-demo-studio',?,?)", "استودیوی کمیک", "نمونهٔ آزمایشی")}
+			group = Row{"id": q.insert("INSERT INTO translation_groups(slug,name,bio) VALUES('mobile-demo-studio',$1,$2)", "استودیوی کمیک", "نمونهٔ آزمایشی")}
 		}
-		if q.find("SELECT id FROM projects WHERE novel_id=? AND group_id=?", novel["id"], group["id"]) == nil {
-			q.exec("INSERT INTO projects(novel_id,group_id) VALUES(?,?)", novel["id"], group["id"])
+		if q.find("SELECT id FROM projects WHERE novel_id=$1 AND group_id=$2", novel["id"], group["id"]) == nil {
+			q.exec("INSERT INTO projects(novel_id,group_id) VALUES($1,$2)", novel["id"], group["id"])
 		}
-		ch := q.find("SELECT id FROM chapters WHERE novel_id=? AND number=1", novel["id"])
+		ch := q.find("SELECT id FROM chapters WHERE novel_id=$1 AND number=1", novel["id"])
 		if ch == nil {
-			ch = Row{"id": q.insert("INSERT INTO chapters(novel_id,number) VALUES(?,1)", novel["id"])}
+			ch = Row{"id": q.insert("INSERT INTO chapters(novel_id,number) VALUES($1,1)", novel["id"])}
 		}
-		t := q.find("SELECT id,version FROM translations WHERE chapter_id=? AND group_id=?", ch["id"], group["id"])
+		t := q.find("SELECT id,version FROM translations WHERE chapter_id=$1 AND group_id=$2", ch["id"], group["id"])
 		if t == nil {
-			t = Row{"id": q.insert("INSERT INTO translations(chapter_id,group_id,title,body,state,published_at) VALUES(?,?,?,'','published',?)", ch["id"], group["id"], "سفر شبانه", now()), "version": 1}
+			t = Row{"id": q.insert("INSERT INTO translations(chapter_id,group_id,title,body,state,published_at) VALUES($1,$2,$3,'','published',$4)", ch["id"], group["id"], "سفر شبانه", now()), "version": 1}
 		}
-		if q.find("SELECT id FROM mobile_comic_segments WHERE translation_id=? AND revision=? LIMIT 1", t["id"], t["version"]) != nil {
+		if q.find("SELECT id FROM comic_segments WHERE translation_id=$1 AND revision=$2 LIMIT 1", t["id"], t["version"]) != nil {
 			return
 		}
 		check(os.MkdirAll(dir, 0700))
 		for i := range 3 {
 			file := fmt.Sprintf("%s/%d.webp", prefix, i)
 			check(saveWebP(filepath.Join(s.Config.DataDir, "private", file), demoPanel(i)))
-			q.exec("INSERT INTO mobile_comic_segments(translation_id,revision,position,width,height,file) VALUES(?,?,?,600,800,?)", t["id"], t["version"], i, file)
+			q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file) VALUES($1,$2,$3,600,800,$4)", t["id"], t["version"], i, file)
 		}
 	})
 	committed = true

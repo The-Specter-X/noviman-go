@@ -16,7 +16,7 @@ func webProgress(c *call) any { position(c); return c.saved() }
 func settings(c *call) any {
 	theme := c.choice("theme", "purple", "black", "white", "sepia")
 	size := c.int("font_size", 16, 32)
-	c.exec("UPDATE users SET preferences=? WHERE id=?", jsonString(Row{"theme": theme, "font_size": size}), c.uid)
+	c.exec("UPDATE users SET preferences=$1 WHERE id=$2", jsonString(Row{"theme": theme, "font_size": size}), c.uid)
 	return c.saved()
 }
 func emptyPage(c *call) any { return Row{} }
@@ -26,13 +26,13 @@ func resetPage(c *call) any {
 func webNovelAction(fn endpoint) endpoint { return func(c *call) any { c.webNovel(); return fn(c) } }
 func webGroup(fn endpoint) endpoint {
 	return func(c *call) any {
-		g := c.one("SELECT id FROM `groups` WHERE slug=?", c.r.PathValue("slug"))
+		g := c.one("SELECT id FROM translation_groups WHERE slug=$1", c.r.PathValue("slug"))
 		c.r.SetPathValue("id", str(g["id"]))
 		return fn(c)
 	}
 }
 func webTicket(c *call) any {
-	t := c.one("SELECT id FROM tickets WHERE reference=?", c.r.PathValue("ref"))
+	t := c.one("SELECT id FROM tickets WHERE reference=$1", c.r.PathValue("ref"))
 	c.r.SetPathValue("id", str(t["id"]))
 	return tickets(c)
 }
@@ -42,7 +42,7 @@ func webRemove(c *call) any {
 }
 func commentImage(c *call) any {
 	f := "comments/" + c.r.PathValue("file")
-	r := c.one("SELECT co.translation_id FROM comments co JOIN novels n ON n.id=co.novel_id WHERE "+visibleComment+" AND co.image=? LIMIT 1", f)
+	r := c.one("SELECT co.translation_id FROM comments co JOIN novels n ON n.id=co.novel_id WHERE "+visibleComment+" AND co.image=$1 LIMIT 1", f)
 	if r["translation_id"] != nil {
 		c.admission(num(r["translation_id"]))
 	}
@@ -52,16 +52,18 @@ func storePage(c *call) any {
 	return Row{"packages": c.rows("SELECT id,name,coins FROM coin_packages ORDER BY coins")}
 }
 func checkout(c *call) any {
-	c.one("SELECT id FROM coin_packages WHERE id=?", c.id())
+	c.one("SELECT id FROM coin_packages WHERE id=$1", c.id())
 	return Row{"title": "پرداخت", "message": "پرداخت هنوز فعال نیست."}
 }
 func unlock(c *call) any {
-	t := c.one("SELECT n.slug,ch.id,t.group_id"+variants+" AND t.id=?", c.id())
+	t := c.one("SELECT n.slug,ch.id,t.group_id"+variants+" AND t.id=$1", c.id())
 	return redirect(chapterURL(t, t["id"], t["group_id"]))
 }
 func webAccount(c *call) any {
 	p := account(c).(Row)
-	p["staff"] = c.user["role"] == "admin" || c.find("SELECT group_id FROM group_user WHERE user_id=? LIMIT 1", c.uid) != nil
+	p["mfaReady"] = c.find("SELECT 1 FROM staff_mfa WHERE user_id=$1", c.uid) != nil
+	p["setupEnabled"] = len(c.s.Config.MFAKey) > 0
+	p["publisher"] = c.user["role"] == "admin" || c.find("SELECT group_id FROM group_user WHERE user_id=$1 LIMIT 1", c.uid) != nil
 	return p
 }
 func webWallet(c *call) any { p := wallet(c).(Row); p["owned"] = owned(c).(Row)["data"]; return p }
@@ -74,27 +76,27 @@ func webRankings(c *call) any {
 func home(c *call) any {
 	p := catalog(c).(Row)
 	period := c.r.URL.Query().Get("period")
-	sql := "(SELECT COUNT(*) FROM bookmarks b WHERE b.novel_id=n.id AND b.active=1"
+	sql := popularBooks
 	args := []any{}
 	if period != "all" {
 		days := 7
 		if period == "month" {
 			days = 30
 		}
-		sql += " AND b.created_at>=?"
-		args = append(args, time.Now().UTC().AddDate(0, 0, -days).Format(time.DateTime))
+		sql += " AND created_at>=$1"
+		args = append(args, time.Now().UTC().AddDate(0, 0, -days))
 	}
-	p["popular"] = c.rows(novelQuery+" ORDER BY "+sql+") DESC,n.id DESC LIMIT 10", args...)
+	p["popular"] = c.rows(scoredNovels(sql)+" ORDER BY metric.score DESC NULLS LAST,n.id DESC LIMIT 10", args...)
 	byID := map[int64]Row{}
-	ids := []any{}
+	ids := []int64{}
 	for _, n := range p["data"].([]Row) {
-		ids = append(ids, n["id"])
+		ids = append(ids, num(n["id"]))
 		byID[num(n["id"])] = n
 		n["recent"] = []Row{}
 	}
 	if len(ids) > 0 {
-		sql := "SELECT * FROM (SELECT n.id AS novel_id,n.slug,ch.id AS chapter_id,ch.number,t.group_id,g.name AS `group`,ROW_NUMBER() OVER(PARTITION BY n.id ORDER BY t.published_at DESC,t.id DESC) AS rn" + variants + " AND n.id IN (" + marks(len(ids)) + ")) ranked WHERE rn<=9 ORDER BY novel_id,rn"
-		for _, r := range c.rows(sql, ids...) {
+		sql := "SELECT * FROM (SELECT n.id AS novel_id,n.slug,ch.id AS chapter_id,ch.number,t.group_id,g.name AS \"group\",ROW_NUMBER() OVER(PARTITION BY n.id ORDER BY t.published_at DESC,t.id DESC) AS rn" + variants + " AND n.id = ANY($1)) ranked WHERE rn<=9 ORDER BY novel_id,rn"
+		for _, r := range c.rows(sql, ids) {
 			n := byID[num(r["novel_id"])]
 			r["url"] = chapterURL(n, r["chapter_id"], r["group_id"])
 			n["recent"] = append(n["recent"].([]Row), r)
@@ -107,7 +109,7 @@ func (c *call) preferred(n Row) string {
 		return v
 	}
 	if c.uid != 0 {
-		if v := c.find("SELECT group_id FROM bookmarks WHERE user_id=? AND novel_id=?", c.uid, n["id"]); v["group_id"] != nil {
+		if v := c.find("SELECT group_id FROM bookmarks WHERE user_id=$1 AND novel_id=$2", c.uid, n["id"]); v["group_id"] != nil {
 			return str(v["group_id"])
 		}
 	}
@@ -119,10 +121,10 @@ func (c *call) preferred(n Row) string {
 func preference(c *call) any {
 	n := c.webNovel()
 	g := c.int("group", 1, 1<<60)
-	c.one("SELECT id FROM projects WHERE novel_id=? AND group_id=?", n["id"], g)
+	c.one("SELECT id FROM projects WHERE novel_id=$1 AND group_id=$2", n["id"], g)
 	dest := novelURL(n) + "?group=" + str(g)
 	if ch := str(c.form["chapter"]); ch != "" {
-		c.one("SELECT id FROM chapters WHERE novel_id=? AND id=?", n["id"], ch)
+		c.one("SELECT id FROM chapters WHERE novel_id=$1 AND id=$2", n["id"], ch)
 		dest = chapterURL(n, ch, g)
 	}
 	if c.form["remember"] != nil && c.boolean("remember") {
@@ -134,18 +136,19 @@ func preference(c *call) any {
 	return redirect(dest)
 }
 func webDetail(c *call) any {
-	n := c.webNovel()
+	n := c.one(novelQuery+" AND n.slug=$1", c.r.PathValue("slug"))
+	c.r.SetPathValue("id", str(n["id"]))
 	c.addGenres([]Row{n})
 	p := chapters(c).(Row)
 	p["novel"] = n
 	p["preferred"] = c.preferred(n)
 	c.webDiscussion(p)
-	p["groups"] = c.rows("SELECT g.id,g.name FROM `groups` g JOIN projects p ON p.group_id=g.id WHERE p.novel_id=? ORDER BY g.name", n["id"])
+	p["groups"] = c.rows("SELECT g.id,g.name FROM translation_groups g JOIN projects p ON p.group_id=g.id WHERE p.novel_id=$1 ORDER BY g.name", n["id"])
 	if c.uid != 0 {
 		b := bookmark(c).(Row)
 		p["bookmark"] = b
 		if id := b["last_translation"]; id != nil {
-			t := c.find("SELECT ch.id,t.group_id"+variants+" AND t.id=?", id)
+			t := c.find("SELECT ch.id,t.group_id"+variants+" AND t.id=$1", id)
 			if t != nil {
 				p["resume"] = chapterURL(n, t["id"], t["group_id"])
 			}
@@ -156,12 +159,12 @@ func webDetail(c *call) any {
 func jump(c *call) any {
 	n := c.webNovel()
 	number := integer(c.r.URL.Query().Get("number"), "number", 1, 100000)
-	ch := c.one("SELECT ch.id"+variants+" AND n.id=? AND ch.number=? LIMIT 1", n["id"], number)
+	ch := c.one("SELECT ch.id"+variants+" AND n.id=$1 AND ch.number=$2 LIMIT 1", n["id"], number)
 	return redirect(chapterURL(n, ch["id"], nullable(c.preferred(n))))
 }
 func webChapter(c *call) any {
 	n := c.webNovel()
-	ch := c.one("SELECT id,number FROM chapters WHERE id=? AND novel_id=?", c.r.PathValue("chapter"), n["id"])
+	ch := c.one("SELECT id,number FROM chapters WHERE id=$1 AND novel_id=$2", c.r.PathValue("chapter"), n["id"])
 	list := c.variantList([]Row{ch}, "ASC")
 	require(len(list) > 0, 404, "فصل منتشر نشده است")
 	pref := c.preferred(n)
@@ -177,12 +180,12 @@ func webChapter(c *call) any {
 		return p
 	}
 	p["translation"] = t
-	p["allowed"] = num(t["price"]) == 0 || flag(t["owned"])
+	p["allowed"] = num(t["price"]) == 0 || flag(t["owned"]) || c.staffReader()
 	if p["allowed"] == true {
 		c.r.SetPathValue("id", str(t["id"]))
 		p["content"] = content(c)
 		if c.uid != 0 {
-			p["position"] = snapshot(c.find("SELECT percent,completed_at,mobile_version,mobile_anchor FROM reading_progress WHERE user_id=? AND translation_id=?", c.uid, t["id"]))
+			p["position"] = snapshot(c.find("SELECT percent,completed_at,anchor_version,anchor FROM reading_progress WHERE user_id=$1 AND translation_id=$2", c.uid, t["id"]))
 		}
 		p["preferences"] = jsonMap(c.user["preferences"])
 	}
@@ -191,12 +194,12 @@ func webChapter(c *call) any {
 		if side == "nextChapter" {
 			op, order = ">", "ASC"
 		}
-		adj := c.find("SELECT ch.id"+variants+" AND n.id=? AND ch.number"+op+"? ORDER BY ch.number "+order+" LIMIT 1", n["id"], ch["number"])
+		adj := c.find("SELECT ch.id"+variants+" AND n.id=$1 AND ch.number"+op+"$2 ORDER BY ch.number "+order+" LIMIT 1", n["id"], ch["number"])
 		if adj != nil {
 			p[side] = chapterURL(n, adj["id"], t["group_id"])
 		}
 	}
-	if p["allowed"] == true {
+	if p["allowed"] == true && c.r.URL.Query().Has("comments_page") {
 		c.r.SetPathValue("id", str(n["id"]))
 		c.webDiscussion(p)
 	}

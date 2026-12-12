@@ -56,18 +56,25 @@ func (c *call) recordLogin(uid any, success bool) {
 	if c.api {
 		channel = "android"
 	}
-	c.exec("INSERT INTO go_login_history(user_id,channel,success,created_at) VALUES(?,?,?,?)", uid, channel, success, now())
+	c.exec("INSERT INTO login_history(user_id,channel,success,created_at) VALUES($1,$2,$3,$4)", uid, channel, success, now())
 }
 func (c *call) sessionFor(u Row) any {
 	c.recordLogin(u["id"], true)
 	if c.api {
 		return Row{"id": u["id"], "username": u["username"], "token": c.newSession(u["id"], "device", 30)}
 	}
-	old := c.one("SELECT bookmark,bookmark_until FROM go_sessions WHERE digest=?", c.session["digest"])
-	c.exec("DELETE FROM go_sessions WHERE digest=?", c.session["digest"])
-	c.newSession(u["id"], "web", 30)
-	if num(old["bookmark_until"]) > time.Now().Unix() {
-		n := c.find("SELECT id,slug FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", old["bookmark"])
+	old := c.one("DELETE FROM sessions WHERE digest=$1 RETURNING bookmark,bookmark_until>now() AS fresh", c.session["digest"])
+	days := 30
+	if u["privileged"] == true {
+		days = 1
+	}
+	c.newSession(u["id"], "web", days)
+	if u["privileged"] == true {
+		c.exec("UPDATE sessions SET mfa_verified=true WHERE digest=$1", c.session["digest"])
+		return redirect("/account")
+	}
+	if old["fresh"] == true {
+		n := c.find("SELECT id,slug FROM published_novels WHERE id=$1", old["bookmark"])
 		if n != nil {
 			c.uid = num(u["id"])
 			c.writeBookmark(n["id"], Row{"active": true})
@@ -79,7 +86,7 @@ func (c *call) sessionFor(u Row) any {
 func login(c *call) any {
 	name := strings.ToLower(c.text("login", 254, true))
 	p := c.text("password", 128, true)
-	u := c.find("SELECT id,username,password FROM users WHERE username=? OR email=?", name, name)
+	u := c.find("SELECT id,username,password FROM users WHERE lower(username)=$1 OR lower(email)=$2", name, name)
 	hash := "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 	if u != nil {
 		hash = str(u["password"])
@@ -90,15 +97,32 @@ func login(c *call) any {
 	}
 	require(u != nil && valid, 401, "مشخصات ورود نادرست است")
 	var out any
+	var rejected bool
 	c.atomic(func() {
-		c.lockUser(num(u["id"]))
-		require(c.one("SELECT password FROM users WHERE id=?", u["id"])["password"] == hash, 401, "دوباره وارد شوید")
+		current := c.one("SELECT u.password,u.email_verified_at,"+staffFlags+" FROM users u WHERE u.id=$1 FOR UPDATE", u["id"])
+		require(current["password"] == hash, 401, "دوباره وارد شوید")
+		if current["privileged"] == true {
+			require(!c.api, 403, "ورود کارکنان فقط از وب‌سایت امکان‌پذیر است")
+			require(current["email_verified_at"] != nil, 403, "ایمیل را تأیید کنید")
+			u["privileged"] = true
+			factor := c.find("SELECT secret,last_step FROM staff_mfa WHERE user_id=$1 FOR UPDATE", u["id"])
+			require(factor != nil, 403, "ورود دومرحله‌ای را با مدیر سرور تنظیم کنید")
+			c.s.rate("staff-mfa/"+str(u["id"]), 6)
+			step := verifyStep(c.s.openFactor(num(u["id"]), str(factor["secret"])), c.text("code", 6, false), num(factor["last_step"]))
+			if step < 0 {
+				c.recordLogin(u["id"], false)
+				rejected = true
+				return
+			}
+			c.exec("UPDATE staff_mfa SET last_step=$1 WHERE user_id=$2", step, u["id"])
+		}
 		out = c.sessionFor(u)
 	})
+	require(!rejected, 401, "کد ورود دومرحله‌ای معتبر نیست")
 	return out
 }
 func logout(c *call) any {
-	c.exec("DELETE FROM go_sessions WHERE digest=?", c.session["digest"])
+	c.exec("DELETE FROM sessions WHERE digest=$1", c.session["digest"])
 	if !c.api {
 		return redirect("/")
 	}
@@ -112,8 +136,8 @@ func register(c *call) any {
 	phone := c.phone()
 	var out any
 	c.atomic(func() {
-		require(c.find("SELECT id FROM users WHERE username=? OR email=?", name, email) == nil, 422, "نام کاربری یا ایمیل در دسترس نیست")
-		uid := c.insert("INSERT INTO users(username,name,email,password,phone,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", name, name, email, pass, phone, now(), now())
+		require(c.find("SELECT id FROM users WHERE username=$1 OR email=$2", name, email) == nil, 422, "نام کاربری یا ایمیل در دسترس نیست")
+		uid := c.insert("INSERT INTO users(username,name,email,password,phone,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)", name, name, email, pass, phone, now(), now())
 		c.issueLink(uid, email, "verify")
 		if c.api {
 			c.status = 201
@@ -129,8 +153,8 @@ func account(c *call) any {
 }
 func (c *call) issueLink(uid int64, email, kind string) {
 	t := token()
-	c.exec("DELETE FROM go_mail_links WHERE user_id=? AND kind=?", uid, kind)
-	c.exec("INSERT INTO go_mail_links(digest,user_id,kind,email,expires) VALUES(?,?,?,?,?)", digest(t), uid, kind, email, time.Now().Add(time.Hour).Unix())
+	c.exec("DELETE FROM mail_links WHERE user_id=$1 AND kind=$2", uid, kind)
+	c.exec("INSERT INTO mail_links(digest,user_id,kind,email,expires) VALUES($1,$2,$3,$4,$5)", digest(t), uid, kind, email, time.Now().Add(time.Hour))
 	path := map[string]string{"verify": "/verify-email/", "reset": "/reset-password/", "email": "/account/confirm-email/"}[kind]
 	link := strings.TrimRight(c.s.Config.Origin, "/") + path + t
 	if kind == "reset" {
@@ -151,7 +175,7 @@ func (c *call) issueLink(uid int64, email, kind string) {
 func sendVerification(c *call) any {
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		u := c.one("SELECT email,email_verified_at FROM users WHERE id=?", c.uid)
+		u := c.one("SELECT email,email_verified_at FROM users WHERE id=$1", c.uid)
 		if u["email_verified_at"] == nil {
 			c.issueLink(c.uid, str(u["email"]), "verify")
 		}
@@ -161,7 +185,7 @@ func sendVerification(c *call) any {
 func recoverAccount(c *call) any {
 	email := c.email()
 	c.atomic(func() {
-		if u := c.find("SELECT id FROM users WHERE email=?", email); u != nil {
+		if u := c.find("SELECT id FROM users WHERE lower(email)=lower($1)", email); u != nil {
 			c.lockUser(num(u["id"]))
 			c.issueLink(num(u["id"]), email, "reset")
 		}
@@ -172,29 +196,29 @@ func recoverAccount(c *call) any {
 	return nil
 }
 func (c *call) replacePassword(uid int64, hash string) {
-	c.exec("UPDATE users SET password=?,remember_token=NULL,updated_at=? WHERE id=?", hash, now(), uid)
-	c.exec("DELETE FROM go_sessions WHERE user_id=?", uid)
-	c.exec("DELETE FROM go_mail_links WHERE user_id=?", uid)
+	c.exec("UPDATE users SET password=$1,updated_at=$2 WHERE id=$3", hash, now(), uid)
+	c.exec("DELETE FROM sessions WHERE user_id=$1", uid)
+	c.exec("DELETE FROM mail_links WHERE user_id=$1", uid)
 }
 func updateAccount(c *call) any {
 	action := c.choice("action", "phone", "password", "email")
 	p := c.text("current_password", 128, true)
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		u := c.one("SELECT password FROM users WHERE id=?", c.uid)
+		u := c.one("SELECT password FROM users WHERE id=$1", c.uid)
 		require(matches(str(u["password"]), p), 403, "رمز فعلی نادرست است")
 		switch action {
 		case "phone":
 			_, ok := c.form["phone"]
 			require(ok, 422, "phone")
-			c.exec("UPDATE users SET phone=? WHERE id=?", c.phone(), c.uid)
+			c.exec("UPDATE users SET phone=$1 WHERE id=$2", c.phone(), c.uid)
 		case "password":
 			c.replacePassword(c.uid, c.newPassword())
 		case "email":
 			email := c.email()
 			require(email != c.user["email"], 422, "ایمیل جدید با نشانی فعلی یکسان است")
-			require(c.find("SELECT id FROM users WHERE email=? AND id<>?", email, c.uid) == nil, 422, "email")
-			c.exec("UPDATE users SET pending_email=? WHERE id=?", email, c.uid)
+			require(c.find("SELECT id FROM users WHERE email=$1 AND id<>$2", email, c.uid) == nil, 422, "email")
+			c.exec("UPDATE users SET pending_email=$1 WHERE id=$2", email, c.uid)
 			c.issueLink(c.uid, email, "email")
 		}
 	})
@@ -203,12 +227,12 @@ func updateAccount(c *call) any {
 func (c *call) consumeLink(t, kind string, fn func(Row)) {
 	require(len(t) == 64, 422, "پیوند نامعتبر است")
 	c.atomic(func() {
-		link := c.find("SELECT user_id FROM go_mail_links WHERE digest=? AND kind=?", digest(t), kind)
+		link := c.find("SELECT user_id FROM mail_links WHERE digest=$1 AND kind=$2", digest(t), kind)
 		require(link != nil, 422, "پیوند نامعتبر است")
 		c.lockUser(num(link["user_id"]))
-		r := c.find("SELECT email,user_id FROM go_mail_links WHERE digest=? AND kind=? AND expires>?", digest(t), kind, time.Now().Unix())
+		r := c.find("SELECT email,user_id FROM mail_links WHERE digest=$1 AND kind=$2 AND expires>now()", digest(t), kind)
 		require(r != nil, 422, "پیوند منقضی شده است")
-		res := c.exec("DELETE FROM go_mail_links WHERE digest=?", digest(t))
+		res := c.exec("DELETE FROM mail_links WHERE digest=$1", digest(t))
 		n, e := res.RowsAffected()
 		check(e)
 		require(n == 1, 422, "پیوند مصرف شده است")
@@ -218,7 +242,7 @@ func (c *call) consumeLink(t, kind string, fn func(Row)) {
 func emailChangePage(c *call) any {
 	t := c.r.PathValue("token")
 	require(len(t) == 64, 422, "پیوند نامعتبر است")
-	link := c.find("SELECT user_id FROM go_mail_links WHERE digest=? AND kind='email' AND expires>?", digest(t), time.Now().Unix())
+	link := c.find("SELECT user_id FROM mail_links WHERE digest=$1 AND kind='email' AND expires>now()", digest(t))
 	require(link != nil, 422, "پیوند نامعتبر یا منقضی شده است")
 	require(c.uid == 0 || c.uid == num(link["user_id"]), 403, "حساب اشتباه است")
 	c.w.Header().Set("Referrer-Policy", "no-referrer")
@@ -232,13 +256,13 @@ func confirmEmail(c *call) any {
 	c.consumeLink(c.r.PathValue("token"), kind, func(link Row) {
 		uid := num(link["user_id"])
 		require(c.uid == uid || c.uid == 0, 403, "حساب اشتباه است")
-		u := c.one("SELECT email,pending_email FROM users WHERE id=?", uid)
+		u := c.one("SELECT email,pending_email FROM users WHERE id=$1", uid)
 		if kind == "email" {
 			require(u["pending_email"] == link["email"], 422, "ایمیل نامعتبر")
-			c.exec("UPDATE users SET email=?,pending_email=NULL,email_verified_at=? WHERE id=?", link["email"], now(), uid)
+			c.exec("UPDATE users SET email=$1,pending_email=NULL,email_verified_at=$2 WHERE id=$3", link["email"], now(), uid)
 		} else {
 			require(u["email"] == link["email"], 422, "ایمیل نامعتبر")
-			c.exec("UPDATE users SET email_verified_at=? WHERE id=?", now(), uid)
+			c.exec("UPDATE users SET email_verified_at=$1 WHERE id=$2", now(), uid)
 		}
 	})
 	if c.uid == 0 {
@@ -250,7 +274,7 @@ func resetPassword(c *call) any {
 	email := c.email()
 	h := c.newPassword()
 	c.consumeLink(c.text("token", 64, true), "reset", func(link Row) {
-		require(link["email"] == email && c.find("SELECT id FROM users WHERE id=? AND email=?", link["user_id"], email) != nil, 422, "پیوند نامعتبر")
+		require(link["email"] == email && c.find("SELECT id FROM users WHERE id=$1 AND email=$2", link["user_id"], email) != nil, 422, "پیوند نامعتبر")
 		c.replacePassword(num(link["user_id"]), h)
 	})
 	return redirect("/login")

@@ -8,6 +8,8 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
@@ -21,6 +23,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed templates/*.html assets
@@ -76,13 +80,38 @@ func NewServer(s *Store) *Server {
 	srv.views = template.Must(template.New("").Funcs(funcs).ParseFS(files, "templates/*.html"))
 	assets, e := fs.Sub(files, "assets")
 	check(e)
-	srv.mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	// Only embedded public files are shared-cacheable. Deny directory listings.
+	assetHandler := http.FileServerFS(assets)
+	etags := map[string]string{}
+	check(fs.WalkDir(assets, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		body, err := fs.ReadFile(assets, name)
+		if err != nil {
+			return err
+		}
+		etags["/"+name] = fmt.Sprintf(`"%x"`, sha256.Sum256(body))
+		return nil
+	}))
+	srv.mux.Handle("GET /assets/", http.StripPrefix("/assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tag, ok := etags[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", tag)
+		w.Header().Set("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=60")
+		assetHandler.ServeHTTP(w, r)
+	})))
 	srv.apiRoutes()
 	srv.webRoutes()
 	return srv
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	s.mux.ServeHTTP(w, r)
 }
@@ -109,7 +138,6 @@ func (s *Server) rate(key string, max int) {
 func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		c := &call{queries: queries{r.Context(), s.DB}, s: s, w: w, r: r, api: strings.HasPrefix(r.URL.Path, "/api/"), status: 200, name: name}
-		w.Header().Set("Cache-Control", "private, no-store")
 		defer func() {
 			if v := recover(); v != nil {
 				code, msg := 500, "خطای داخلی سرور"
@@ -141,14 +169,15 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 			}
 			panic(failure{401, "ورود لازم است"})
 		}
-		if access == "verified" || access == "staff" || access == "admin" {
+		if access == "verified" || access == "publisher" || access == "admin" {
 			require(c.user["email_verified_at"] != nil, 403, "ایمیل را تأیید کنید")
 		}
-		if access == "admin" {
-			require(c.user["role"] == "admin", 403, "دسترسی مجاز نیست")
+		switch access {
+		case "admin", "comments", "series", "tickets":
+			require(c.can(access), 403, "دسترسی مجاز نیست")
 		}
-		if access == "staff" && c.user["role"] != "admin" {
-			require(c.find("SELECT group_id FROM group_user WHERE user_id=? LIMIT 1", c.uid) != nil, 403, "دسترسی مجاز نیست")
+		if access == "publisher" && c.user["role"] != "admin" {
+			require(c.find("SELECT group_id FROM group_user WHERE user_id=$1 LIMIT 1", c.uid) != nil, 403, "دسترسی مجاز نیست")
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			c.readInput()
@@ -190,8 +219,8 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 	})
 }
 func duplicate(e error) bool {
-	s := strings.ToLower(e.Error())
-	return strings.Contains(s, "unique constraint") || strings.Contains(s, "duplicate entry")
+	var pgErr *pgconn.PgError
+	return errors.As(e, &pgErr) && pgErr.Code == "23505"
 }
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	b, e := json.Marshal(v)
@@ -285,7 +314,7 @@ func (c *call) newSession(uid any, kind string, days int) string {
 	t := token()
 	csrf := token()
 	until := time.Now().Add(time.Duration(days) * 24 * time.Hour)
-	c.exec("INSERT INTO go_sessions(digest,user_id,kind,csrf,expires) VALUES(?,?,?,?,?)", digest(t), uid, kind, csrf, until.Unix())
+	c.exec("INSERT INTO sessions(digest,user_id,kind,csrf,expires) VALUES($1,$2,$3,$4,$5)", digest(t), uid, kind, csrf, until)
 	if kind == "web" {
 		http.SetCookie(c.w, &http.Cookie{Name: "noviman_session", Value: t, Path: "/", HttpOnly: true, Secure: c.s.Config.Production || c.r.TLS != nil, SameSite: http.SameSiteLaxMode, Expires: until})
 		c.session = Row{"digest": digest(t), "csrf": csrf}
@@ -307,7 +336,20 @@ func (c *call) loadSession() {
 		raw = cookie.Value
 	}
 	if len(raw) == 64 {
-		c.session = c.find("SELECT digest,user_id,csrf,bookmark,bookmark_until FROM go_sessions WHERE digest=? AND kind=? AND expires>?", digest(raw), kind, time.Now().Unix())
+		row := c.find(`SELECT s.digest,s.csrf,s.mfa_verified,u.id,username,email,u.role,email_verified_at,pending_email,phone,preferences,
+            EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='comments') AS comments,
+            EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='series') AS series,
+            EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='tickets') AS tickets,
+            `+staffFlags+" FROM sessions s LEFT JOIN users u ON u.id=s.user_id WHERE s.digest=$1 AND s.kind=$2 AND s.expires>now()", digest(raw), kind)
+		if row != nil {
+			c.session = Row{"digest": row["digest"], "csrf": row["csrf"], "mfa_verified": row["mfa_verified"], "user_id": row["id"]}
+			if row["id"] != nil {
+				delete(row, "digest")
+				delete(row, "csrf")
+				delete(row, "mfa_verified")
+				c.user = row
+			}
+		}
 	}
 	if c.session == nil {
 		if c.api {
@@ -317,13 +359,15 @@ func (c *call) loadSession() {
 		return
 	}
 	c.uid = num(c.session["user_id"])
-	if c.uid != 0 {
-		c.user = c.one("SELECT id,username,email,role,email_verified_at,pending_email,phone,preferences FROM users WHERE id=?", c.uid)
+	if c.uid != 0 && c.user["privileged"] == true {
+		require(!c.api && c.session["mfa_verified"] == true && c.user["email_verified_at"] != nil, 401, "ورود کارکنان فقط از وب‌سایت امکان‌پذیر است")
 	}
 }
 func (c *call) render(m Row) {
 	m["csrf"] = c.session["csrf"]
 	m["user"] = c.user
+	m["canSeries"], m["canComments"], m["canTickets"] = c.can("series"), c.can("comments"), c.can("tickets")
+	m["isStaff"] = c.staffReader()
 	m["view"] = c.name
 	m["path"] = c.r.URL.Path
 	m["query"] = c.r.URL.Query()
@@ -353,7 +397,7 @@ func (c *call) pageNumber() int {
 }
 func (c *call) page(stmt string, args []any, size int) Row {
 	args = append(args, size+1, (c.pageNumber()-1)*size)
-	rs := c.rows(stmt+" LIMIT ? OFFSET ?", args...)
+	rs := c.rows(stmt+fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
 	more := len(rs) > size
 	if more {
 		rs = rs[:size]

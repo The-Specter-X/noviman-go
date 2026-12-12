@@ -1,0 +1,54 @@
+{{define "commentQueue"}}
+<a href="/account">حساب کاربری</a><h1>مدیریت دیدگاه‌ها</h1>
+<nav class="links"><a href="/staff/comments">گزارش‌های باز</a><a href="/staff/comments?state=hidden">دیدگاه‌های پنهان</a></nav>
+{{range .data}}<article class="box">
+<h2>{{.title}} · {{.username}}</h2><p>{{.body}}</p>
+{{if .image}}<img alt="پیوست دیدگاه" loading="lazy" class="attachment" src="/staff/comments/{{.comment_id}}/image">{{end}}
+{{if $.hidden}}<form method="post" action="/staff/comments/{{.comment_id}}">{{template "csrf" $}}<button name="action" value="restore">نمایش دوباره</button></form>
+{{else}}<p>دلیل گزارش · {{.reason}}</p><form method="post" action="/admin/reports/{{.id}}">{{template "csrf" $}}
+<button name="action" value="hide">پنهان کردن دیدگاه</button><button name="action" value="dismiss">رد گزارش</button></form>{{end}}
+</article>{{else}}<p>موردی برای بررسی نیست.</p>{{end}}
+{{end}}
+
+{{define "visibility"}}{{if eqs . "active"}}فعال{{else if eqs . "suspended"}}در تعلیق{{else}}حذف شده{{end}}{{end}}
+{{define "seriesQueue"}}
+<a href="/account">حساب کاربری</a><h1>مدیریت آثار</h1>
+<details class="box"><summary>افزودن رمان یا کمیک</summary>{{template "newNovel" .}}</details>
+<form class="filters" method="get"><label>عنوان، نویسنده یا شناسه<input name="q" value="{{.search}}" maxlength="120"></label>
+<label>نمایش<select name="state"><option value="">همه</option>
+{{range $v,$label:=dict "reported" "دارای گزارش" "suspended" "در تعلیق" "active" "فعال" "deleted" "حذف شده"}}
+<option value="{{$v}}" {{if eqs $.state $v}}selected{{end}}>{{$label}}</option>{{end}}</select></label><button>جست‌وجو</button></form>
+<ul class="chapter-list">{{range .data}}<li><a href="/staff/series/{{.id}}">{{.title}}</a>
+<span>{{template "visibility" .visibility}}{{if .cases}} · {{.cases}} گزارش باز{{end}}</span></li>
+{{else}}<li>اثری پیدا نشد.</li>{{end}}</ul>{{end}}
+
+{{define "seriesReview"}}
+<a href="/staff/series">مدیریت آثار</a><h1>{{.novel.title}} · {{template "visibility" .novel.visibility}}</h1>
+<p>{{.novel.synopsis}}</p>
+{{if ne .novel.visibility "deleted"}}
+<div class="links">{{if eqs .novel.visibility "active"}}<a href="/novels/{{.novel.slug}}">صفحهٔ اثر</a>{{end}}
+<a href="?tab=reports">گزارش‌ها</a><a href="?tab=chapters">بررسی فصل‌ها</a></div>
+{{if .chapters}}<ul class="chapter-list">{{range .data}}<li><a href="/staff/translations/{{.id}}">فصل {{.number}} · {{.title}} · {{.name}}</a></li>{{else}}<li>فصلی منتشر نشده است.</li>{{end}}</ul>
+{{else}}{{range .data}}<article><p>{{.reason}}</p><form method="post" action="/staff/series-reports/{{.id}}">{{template "csrf" $}}<button>بستن گزارش</button></form></article>
+{{else}}<p>گزارش بازی وجود ندارد.</p>{{end}}{{end}}
+{{end}}
+{{if or (ne .novel.visibility "deleted") (eqs .user.role "admin")}}
+<form class="box" method="post" action="/staff/series/{{.novel.id}}/visibility">
+{{template "csrf" .}}<input type="hidden" name="version" value="{{.novel.moderation_version}}">
+<label>دلیل تصمیم<textarea name="reason" maxlength="500" required></textarea></label>
+{{if eqs .novel.visibility "active"}}<p>تا پایان بررسی، این اثر و فصل‌های آن از دسترس خوانندگان خارج می‌شوند.</p>
+<button name="action" value="suspend">تعلیق و پنهان کردن</button>
+{{else if eqs .novel.visibility "suspended"}}<button name="action" value="activate">فعال‌سازی دوباره</button>
+{{else}}<button name="action" value="restore">بازگردانی به حالت تعلیق</button>{{end}}</form>{{end}}
+{{if eqs .novel.visibility "suspended"}}<details class="box"><summary>حذف اثر</summary>
+<p>خریدها و سابقهٔ خواندن محفوظ می‌ماند. فقط مدیر می‌تواند اثر حذف‌شده را برگرداند.</p>
+<form method="post" action="/staff/series/{{.novel.id}}/visibility">{{template "csrf" .}}<input type="hidden" name="version" value="{{.novel.moderation_version}}">
+<label>برای تأیید «<bdi>{{.novel.slug}}</bdi>» را وارد کنید<input name="confirm" dir="ltr" required></label>
+<label>دلیل حذف<textarea name="reason" maxlength="500" required></textarea></label><button name="action" value="delete">تأیید حذف اثر</button></form></details>{{end}}
+{{end}}
+
+{{define "reviewTranslation"}}
+<a href="/staff/series/{{.translation.novel_id}}?tab=chapters">بررسی فصل‌ها</a>
+<h1>فصل {{.translation.number}} · {{.translation.title}}</h1><p>دسترسی کارکنان · بدون خرید</p>
+<div id="prose">{{range .content.segments}}<img loading="lazy" alt="صفحهٔ کمیک" width="{{.width}}" height="{{.height}}" src="/staff/translations/{{$.translation.id}}/segments/{{$.content.revision}}/{{.id}}">{{else}}{{.content.body}}{{end}}</div>
+{{end}}

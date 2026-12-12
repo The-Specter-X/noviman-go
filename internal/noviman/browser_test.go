@@ -23,11 +23,8 @@ func TestBrowserWalkthrough(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	s, e := Open(Config{DataDir: t.TempDir()})
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.DB.Close()
+	s := testStore(t)
+	var e error
 	if e = s.Migrate(ctx); e != nil {
 		t.Fatal(e)
 	}
