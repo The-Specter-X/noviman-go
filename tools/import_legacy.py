@@ -115,7 +115,7 @@ def transfer(src, dst):
     src.execute("SELECT DISTINCT notifiable_type FROM notifications")
     require(all(r[0] == r"App\Models\User" for r in src), "Unknown notification recipient type")
     versions = dst.execute("SELECT name FROM schema_migrations ORDER BY name").fetchall()
-    require([v[0] for v in versions] == [f"00{i}.sql" for i in range(1, 5)],
+    require([v[0] for v in versions] == [f"00{i}.sql" for i in range(1, 6)],
             "Use a fresh database migrated by this release")
     for (name,) in dst.execute("""SELECT tablename FROM pg_tables WHERE schemaname=current_schema()
             AND tablename <> 'schema_migrations' ORDER BY tablename""").fetchall():

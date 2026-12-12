@@ -18,6 +18,7 @@ import (
 var migrations embed.FS
 
 type Config struct {
+	SendMail             MailSender
 	MFAKey               []byte
 	DSN, DataDir, Origin string
 	Production           bool

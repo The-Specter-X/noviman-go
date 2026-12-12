@@ -70,7 +70,7 @@ func token() string {
 func digest(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
 func NewServer(s *Store) *Server {
 	srv := &Server{Store: s, mux: http.NewServeMux(), limits: map[string]window{}}
-	funcs := template.FuncMap{"eqs": func(a, b any) bool { return str(a) == str(b) }, "hasQuery": func(q url.Values, k string, v any) bool { return slices.Contains(q[k], str(v)) }, "dict": func(kv ...any) Row {
+	funcs := template.FuncMap{"passwordHelp": func() string { return passwordHelp }, "eqs": func(a, b any) bool { return str(a) == str(b) }, "hasQuery": func(q url.Values, k string, v any) bool { return slices.Contains(q[k], str(v)) }, "dict": func(kv ...any) Row {
 		r := Row{}
 		for i := 0; i+1 < len(kv); i += 2 {
 			r[str(kv[i])] = kv[i+1]

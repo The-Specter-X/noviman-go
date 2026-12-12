@@ -2,18 +2,16 @@ package noviman
 
 import (
 	"net/mail"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-var usernameRE = regexp.MustCompile("^[a-z0-9_]{3,30}$")
+var usernameRE = regexp.MustCompile("^[A-Za-z0-9_]{3,30}$")
 var phoneRE = regexp.MustCompile("^\\+98[0-9]{10}$")
 
 const passwordPrefix = "noviman-sha256:"
@@ -35,9 +33,38 @@ func matches(hash, p string) bool {
 	}
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(p)) == nil
 }
+
+const passwordHelp = "رمز باید ۱۰ تا ۱۲۸ نویسهٔ انگلیسی و دست‌کم یک حرف بزرگ، یک حرف کوچک، یک رقم و یک نماد مانند @ یا # داشته باشد. از فاصله استفاده نکنید."
+
+// Check the original bytes. Neither case folding nor trimming may convert
+// rejected characters to accepted ASCII, or change a password before hashing.
+func validNewPassword(value string) bool {
+	if len(value) < 10 || len(value) > 128 {
+		return false
+	}
+	var upper, lower, digit, symbol bool
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c < '!' || c > '~':
+			return false
+		case c >= 'A' && c <= 'Z':
+			upper = true
+		case c >= 'a' && c <= 'z':
+			lower = true
+		case c >= '0' && c <= '9':
+			digit = true
+		default:
+			symbol = true
+		}
+	}
+	return upper && lower && digit && symbol
+}
+
 func (c *call) newPassword() string {
-	v := c.text("password", 128, true)
-	require(utf8.RuneCountInString(v) >= 10 && v == c.text("password_confirmation", 128, true), 422, "password")
+	v, ok := c.form["password"].(string)
+	require(ok && validNewPassword(v), 422, passwordHelp)
+	require(v == c.text("password_confirmation", 128, true), 422, "رمزهای عبور یکسان نیستند.")
 	return passwordHash(v)
 }
 func (c *call) email() string {
@@ -129,8 +156,9 @@ func logout(c *call) any {
 	return nil
 }
 func register(c *call) any {
-	name := strings.ToLower(c.text("username", 30, true))
-	require(usernameRE.MatchString(name), 422, "username")
+	raw, ok := c.form["username"].(string)
+	require(ok && usernameRE.MatchString(raw), 422, "نام کاربری باید ۳ تا ۳۰ نویسه و فقط شامل حروف انگلیسی، ارقام انگلیسی یا زیرخط باشد.")
+	name := strings.ToLower(raw)
 	email := c.email()
 	pass := c.newPassword()
 	phone := c.phone()
@@ -154,12 +182,14 @@ func account(c *call) any {
 func (c *call) issueLink(uid int64, email, kind string) {
 	t := token()
 	c.exec("DELETE FROM mail_links WHERE user_id=$1 AND kind=$2", uid, kind)
-	c.exec("INSERT INTO mail_links(digest,user_id,kind,email,expires) VALUES($1,$2,$3,$4,$5)", digest(t), uid, kind, email, time.Now().Add(time.Hour))
-	path := map[string]string{"verify": "/verify-email/", "reset": "/reset-password/", "email": "/account/confirm-email/"}[kind]
-	link := strings.TrimRight(c.s.Config.Origin, "/") + path + t
-	if kind == "reset" {
-		link += "?email=" + url.QueryEscape(email)
+	if c.s.Config.SendMail != nil {
+		nonce := t
+		t = c.s.deliveryToken(uid, kind, email, nonce)
+		c.exec("INSERT INTO mail_links(digest,user_id,kind,email,expires,delivery_nonce,next_attempt) VALUES($1,$2,$3,$4,$5,$6,now())", digest(t), uid, kind, email, time.Now().Add(time.Hour), nonce)
+		return
 	}
+	c.exec("INSERT INTO mail_links(digest,user_id,kind,email,expires) VALUES($1,$2,$3,$4,$5)", digest(t), uid, kind, email, time.Now().Add(time.Hour))
+	link := c.s.accountLink(kind, email, t)
 	// Spool local-preview messages only after their one-time link commits.
 	c.after = append(c.after, func() {
 		dir := filepath.Join(c.s.Config.DataDir, "mail")

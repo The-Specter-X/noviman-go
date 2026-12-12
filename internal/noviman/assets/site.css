@@ -83,3 +83,5 @@ summary { cursor: pointer }
 }
 
 button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 1px }
+
+.staff-qr{display:block;height:auto;max-width:min(100%,22rem);image-rendering:pixelated;margin:1rem auto}

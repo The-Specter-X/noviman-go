@@ -47,7 +47,21 @@ func run() error {
 	if err != nil || len(key) != 0 && len(key) != 32 {
 		return errors.New("NOVIMAN_MFA_KEY must be 32 bytes in hex")
 	}
+	var sender noviman.MailSender
+	if cmd == "serve" {
+		sender, err = noviman.SMTP(os.Getenv("NOVIMAN_SMTP_ADDR"), os.Getenv("NOVIMAN_SMTP_FROM"), os.Getenv("NOVIMAN_SMTP_USER"), os.Getenv("NOVIMAN_SMTP_PASSWORD"))
+		if err != nil {
+			return err
+		}
+		if sender != nil && (len(key) != 32 || u.Scheme != "https") {
+			return errors.New("SMTP delivery requires NOVIMAN_MFA_KEY and HTTPS NOVIMAN_ORIGIN")
+		}
+		if sender == nil && prod {
+			log.Print("SMTP is not configured. Account messages will only be written to the private mail directory.")
+		}
+	}
 	s, e := noviman.Open(noviman.Config{
+		SendMail:       sender,
 		MFAKey:         key,
 		DSN:            os.Getenv("NOVIMAN_DSN"),
 		DataDir:        env("NOVIMAN_DATA", "var"),
@@ -84,6 +98,7 @@ func run() error {
 		}
 		key, err := s.RotateStaffKey(ctx, os.Args[2])
 		if err == nil {
+			fmt.Print(noviman.TerminalQR(os.Args[2], key))
 			fmt.Println("Authenticator setup key (shown once):", key)
 		}
 		return err
@@ -115,8 +130,28 @@ func run() error {
 func serve(ctx context.Context, s *noviman.Store, addr string) error {
 	srv := &http.Server{Addr: addr, Handler: noviman.NewServer(s), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 90 * time.Second}
 	workerCtx, stop := context.WithCancel(ctx)
+	mailDone := make(chan struct{})
+	go func() {
+		defer close(mailDone)
+		if s.Config.SendMail == nil {
+			return
+		}
+		for workerCtx.Err() == nil {
+			sent, err := s.DeliverMail(workerCtx)
+			if err != nil {
+				log.Print("account mail delivery pending, check mail configuration and database connectivity")
+			}
+			if !sent {
+				select {
+				case <-workerCtx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}
+	}()
 	done := make(chan struct{})
-	defer func() { stop(); <-done }()
+	defer func() { stop(); <-done; <-mailDone }()
 	go func() {
 		defer close(done)
 		delivery := time.NewTicker(3 * time.Second)
@@ -132,6 +167,9 @@ func serve(ctx context.Context, s *noviman.Store, addr string) error {
 					log.Printf("notification delivery: %v", err)
 				}
 			case <-tick.C:
+				if err := s.CleanRemovedMedia(workerCtx); err != nil {
+					log.Printf("media cleanup: %v", err)
+				}
 				if _, e := s.PublishDue(workerCtx); e != nil {
 					log.Printf("scheduled publishing: %v", e)
 				}

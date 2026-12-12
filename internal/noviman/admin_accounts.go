@@ -23,8 +23,8 @@ func adminUsers(c *call) any {
 	return p
 }
 
-const readJoins = " JOIN translations t ON t.id=r.translation_id JOIN chapters ch ON ch.id=t.chapter_id JOIN novels n ON n.id=ch.novel_id JOIN translation_groups g ON g.id=t.group_id"
-const chapterLabels = "n.id AS novel_id,n.title AS novel,ch.number,g.name AS team,t.title"
+const readJoins = " JOIN translation_history h ON h.id=r.translation_id"
+const chapterLabels = "h.novel_id,h.novel,h.number,h.team,h.title"
 
 func adminUser(c *call) any {
 	id := c.id()
@@ -37,7 +37,7 @@ func adminUser(c *call) any {
 		section = "purchases"
 		sql = "SELECT r.id," + chapterLabels + ",r.created_at,o.coins,r.source FROM entitlements r" + readJoins + " LEFT JOIN orders o ON o.id::text=r.source AND o.user_id=r.user_id AND o.kind='unlock' WHERE r.user_id=$1 ORDER BY r.created_at DESC,r.id DESC"
 	case "orders", "topups":
-		sql = "SELECT o.id,o.kind,o.state,o.coins,o.rials,o.reference,o.created_at,p.name AS package,t.title AS translation FROM orders o LEFT JOIN coin_packages p ON o.kind='topup' AND p.id=o.item LEFT JOIN translations t ON o.kind='unlock' AND t.id=o.item WHERE o.user_id=$1"
+		sql = "SELECT o.id,o.kind,o.state,o.coins,o.rials,o.reference,o.created_at,p.name AS package,t.title AS translation FROM orders o LEFT JOIN coin_packages p ON o.kind='topup' AND p.id=o.item LEFT JOIN translation_history t ON o.kind='unlock' AND t.id=o.item WHERE o.user_id=$1"
 		if section == "topups" {
 			sql += " AND o.kind='topup'"
 		}
@@ -45,7 +45,7 @@ func adminUser(c *call) any {
 	case "wallet":
 		sql = "SELECT w.id,w.coins,w.description,w.created_at,u.username AS operator FROM wallet_entries w LEFT JOIN admin_credits a ON a.entry_id=w.id LEFT JOIN users u ON u.id=a.admin_id WHERE w.user_id=$1 ORDER BY w.id DESC"
 	case "series":
-		sql = "SELECT n.id AS novel_id,n.title AS novel,COUNT(DISTINCT ch.id) AS chapters,MAX(COALESCE(r.opened_at,r.updated_at)) AS last_opened FROM reading_progress r" + readJoins + " WHERE r.user_id=$1 GROUP BY n.id,n.title ORDER BY last_opened DESC,n.id"
+		sql = "SELECT h.novel_id,h.novel,COUNT(DISTINCT h.chapter_id) AS chapters,MAX(COALESCE(r.opened_at,r.updated_at)) AS last_opened FROM reading_progress r" + readJoins + " WHERE r.user_id=$1 GROUP BY h.novel_id,h.novel ORDER BY last_opened DESC,h.novel_id"
 	case "reading", "visits":
 		if section == "reading" {
 			sql = "SELECT r.id," + chapterLabels + ",r.percent,r.completed_at,COALESCE(r.opened_at,r.updated_at) AS stamp FROM reading_progress r" + readJoins
@@ -54,7 +54,7 @@ func adminUser(c *call) any {
 		}
 		sql += " WHERE r.user_id=$1"
 		if series := c.r.URL.Query().Get("series"); series != "" {
-			sql += " AND n.id=$2"
+			sql += " AND h.novel_id=$2"
 			args = append(args, integer(series, "series", 1, 1<<60))
 		}
 		sql += " ORDER BY stamp DESC,r.id DESC"

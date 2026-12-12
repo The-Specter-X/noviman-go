@@ -40,6 +40,16 @@
 <button name="action" value="suspend">تعلیق و پنهان کردن</button>
 {{else if eqs .novel.visibility "suspended"}}<button name="action" value="activate">فعال‌سازی دوباره</button>
 {{else}}<button name="action" value="restore">بازگردانی به حالت تعلیق</button>{{end}}</form>{{end}}
+{{if and (eqs .novel.visibility "deleted") (eqs .user.role "admin")}}
+<details class="box"><summary>حذف دائمی و غیرقابل بازگشت</summary>
+<p>اثر، فصل‌ها، نسخه‌ها و دیدگاه‌ها برای همیشه حذف خواهند شد. پاک‌سازی فایل‌های محلی در صف قرار می‌گیرد. سوابق خرید و مطالعه باقی می‌مانند و بازپرداخت خودکار انجام نمی‌شود.</p>
+<form method="post" action="/admin/series/{{.novel.id}}/purge">{{template "csrf" .}}
+<input type="hidden" name="version" value="{{.novel.moderation_version}}">
+<label>برای حذف دائمی «<bdi>{{.novel.slug}}</bdi>» را وارد کنید<input name="confirm" dir="ltr" required autocomplete="off"></label>
+<label>دلیل یا مرجع دستور حذف<textarea name="reason" maxlength="500" required></textarea></label>
+<label>رمز فعلی مدیر<input type="password" name="current_password" dir="ltr" autocomplete="current-password" required></label>
+<label>کد تازهٔ رمزساز<input name="code" dir="ltr" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>
+<button type="submit">حذف دائمی این اثر</button></form></details>{{end}}
 {{if eqs .novel.visibility "suspended"}}<details class="box"><summary>حذف اثر</summary>
 <p>خریدها و سابقهٔ خواندن محفوظ می‌ماند. فقط مدیر می‌تواند اثر حذف‌شده را برگرداند.</p>
 <form method="post" action="/staff/series/{{.novel.id}}/visibility">{{template "csrf" .}}<input type="hidden" name="version" value="{{.novel.moderation_version}}">

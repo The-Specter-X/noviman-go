@@ -3,6 +3,7 @@ package noviman
 import (
 	"encoding/base32"
 	"fmt"
+	"image/png"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
@@ -49,9 +50,24 @@ func TestWebStaff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		const qrPath = "/account/staff-setup/qr"
+		if !strings.Contains(setup.Body.String(), qrPath) {
+			t.Fatal("missing QR in enrollment page")
+		}
+		qr := candidate.do("GET", qrPath, "", nil)
+		status(t, qr, 200)
+		if !strings.Contains(qr.Header().Get("Cache-Control"), "no-store") || qr.Header().Get("Content-Type") != "image/png" {
+			t.Fatal("unexpected enrollment response headers")
+		}
+		if _, err := png.Decode(qr.Body); err != nil {
+			t.Fatal("invalid enrollment PNG")
+		}
+		other := browser(t, local, name)
+		other.get(t, qrPath, 404)
 		// Replay the enrollment code, then supply a fresh code from the next slot.
 		step := time.Now().Unix() / 30
 		candidate.form(t, "/account/staff-setup", url.Values{"action": {"confirm"}, "code": {totp(secret, step)}}, 303)
+		candidate.get(t, qrPath, 404)
 		admin.form(t, grant, url.Values{role: {"on"}}, 303)
 		phone.api(t, "GET", "account", nil, 401)
 		guest := client{server: local}
@@ -81,6 +97,7 @@ func TestWebStaff(t *testing.T) {
 		if q.find("SELECT 1 FROM audit_logs WHERE user_id=$1 AND action='staff.read'", id) == nil {
 			t.Fatal("review not audited")
 		}
+		guest.form(t, "/admin/series/1/purge", url.Values{}, 403)
 		roles[role] = &guest
 	}
 	comments, series, support := roles["comments"], roles["series"], roles["tickets"]
