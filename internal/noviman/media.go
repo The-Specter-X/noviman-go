@@ -2,6 +2,7 @@ package noviman
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -81,6 +82,29 @@ func (c *call) uploadImage() string {
 	return "comments/" + name
 }
 
+// Copy trusted, already segmented WebP without a second encoding pass. Only
+// a single image chunk is eligible. Extended containers, metadata, additional
+// chunks and oversized pages go through the normal sanitized encoder.
+func simpleWebP(f *os.File, size int64) bool {
+	var header [20]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return false
+	}
+	chunk := int64(binary.LittleEndian.Uint32(header[16:20]))
+	return string(header[0:4]) == "RIFF" && string(header[8:12]) == "WEBP" &&
+		(string(header[12:16]) == "VP8 " || string(header[12:16]) == "VP8L") &&
+		int64(binary.LittleEndian.Uint32(header[4:8]))+8 == size && size == 20+chunk+chunk%2
+}
+
+func copyWebP(dst string, f *os.File, size int64) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.CopyN(out, io.NewSectionReader(f, 0, size), size)
+	return errors.Join(err, out.Close())
+}
+
 // ImportComic stages an entire revision before switching the manifest in one transaction.
 func (s *Store) ImportComic(ctx context.Context, id int64, dir string) (err error) {
 	defer commandError(&err)
@@ -117,6 +141,12 @@ func (s *Store) ImportComic(ctx context.Context, id int64, dir string) (err erro
 			require(st.Size() <= 32<<20, 422, "source exceeds 32 MiB")
 			img, e := decodeImage(f, 16000000)
 			check(e)
+			if img.Bounds().Dx() <= 1080 && img.Bounds().Dy() <= 1600 && simpleWebP(f, st.Size()) {
+				file := fmt.Sprintf("%s/%d.webp", prefix, len(panels))
+				check(copyWebP(filepath.Join(dest, filepath.Base(file)), f, st.Size()))
+				panels = append(panels, Row{"w": img.Bounds().Dx(), "h": img.Bounds().Dy(), "file": file})
+				return
+			}
 			w := min(img.Bounds().Dx(), 1080)
 			h := max(1, img.Bounds().Dy()*w/img.Bounds().Dx())
 			page := scaled(img, w, h)

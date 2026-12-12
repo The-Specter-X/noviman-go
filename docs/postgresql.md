@@ -2,6 +2,12 @@
 
 The new binary requires PostgreSQL. It will refuse a missing schema or a different migration version. The one-time tool reads version 3 of the previous **Go** schema from MariaDB or SQLite and transfers it to a fresh database. It never writes to the source. Android’s local SQLite database stays on the phone.
 
+## Upgrade an existing PostgreSQL installation
+
+For a database already running migrations 001–004, back up the database and media and stop application writers. Use the updated binary with the database owner DSN to run `./noviman migrate`, then `psql "$NOVIMAN_DSN" -v ON_ERROR_STOP=1 -f deploy/postgresql/runtime.sql`. Do not run the legacy importer on this database. Run `ANALYZE` and restart the service with the restricted runtime DSN. Keep the original MFA key. Migration 005 backfills translation identities and changes three foreign keys, so allow a maintenance window on a large installation. Only the database owner should have CREATE privileges on the application schema.
+
+Verify a previously purchased chapter and progress, staff sign-in, and a test verification message. Check failed mail attempts in logs and review `SELECT area, count(*), max(attempts) FROM media_removals GROUP BY area` for storage failures. Purge testing belongs in an isolated copy.
+
 ## 1. Prepare and rehearse
 
 Use the same release for the schema, importer and server. Keep the old binary, configuration, database and media intact. Test a restore of a consistent source backup plus `NOVIMAN_DATA` on a separate host. Check free space for PostgreSQL tables, indexes, temporary files, backups, WAL and both media trees. Measure downtime with this copy.

@@ -19,4 +19,8 @@ GRANT UPDATE (password, phone, pending_email, email, email_verified_at, preferen
  updated_at) ON users TO noviman_runtime;
 GRANT DELETE ON comment_votes, follows, group_preferences, mail_links,
  notification_jobs, reactions, sessions, staff_roles TO noviman_runtime;
+GRANT INSERT (id) ON translation_records TO noviman_runtime;
+GRANT UPDATE (next_attempt, delivery_nonce) ON mail_links TO noviman_runtime;
+GRANT UPDATE, DELETE ON media_removals TO noviman_runtime;
+GRANT EXECUTE ON FUNCTION purge_deleted_series(bigint,bigint,text,bigint,text) TO noviman_runtime;
 COMMIT;
