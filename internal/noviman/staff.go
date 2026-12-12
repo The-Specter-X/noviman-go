@@ -18,7 +18,7 @@ import (
 const staffFlags = `u.role='admin' OR EXISTS(SELECT 1 FROM staff_roles sr WHERE sr.user_id=u.id) AS privileged`
 
 func (c *call) staffReader() bool {
-	return !c.api && c.user["privileged"] == true && c.user["email_verified_at"] != nil
+	return !c.api && c.user["privileged"] == true
 }
 
 func (c *call) can(role string) bool {
@@ -35,17 +35,16 @@ func changeStaff(c *call) any {
 		}
 	}
 	c.atomic(func() {
-		target := c.one("SELECT role,email_verified_at FROM users WHERE id=$1 FOR UPDATE", id)
+		target := c.one("SELECT role FROM users WHERE id=$1 FOR UPDATE", id)
 		require(target["role"] != "admin", 403, "دسترسی مدیر اصلی از این صفحه تغییر نمی‌کند")
 		if len(roles) > 0 {
-			require(target["email_verified_at"] != nil && c.find("SELECT 1 FROM staff_mfa WHERE user_id=$1", id) != nil, 422, "ابتدا ایمیل و ورود دومرحله‌ای را تأیید کنید")
+			require(c.find("SELECT 1 FROM staff_mfa WHERE user_id=$1", id) != nil, 422, "ابتدا ورود دومرحله‌ای را تنظیم کنید")
 		}
 		c.exec("DELETE FROM staff_roles WHERE user_id=$1", id)
 		for _, role := range roles {
 			c.exec("INSERT INTO staff_roles(user_id,role) VALUES($1,$2)", id, role)
 		}
 		c.exec("DELETE FROM sessions WHERE user_id=$1", id)
-		c.exec("DELETE FROM mail_links WHERE user_id=$1", id)
 		audit(c.queries, c.uid, "staff.roles", id, Row{"roles": roles})
 	})
 	return redirect("/admin/users/" + str(id))
@@ -123,16 +122,15 @@ func enrollStaff(c *call) any {
 	return result
 }
 
-// Bootstrap requires a verified user and a previously confirmed authenticator.
+// Bootstrap requires a previously confirmed authenticator.
 func (s *Store) MakeAdmin(ctx context.Context, username string) (err error) {
 	defer commandError(&err)
 	s.transaction(ctx, func(q queries) {
-		u := q.one("SELECT id FROM users WHERE username=$1 AND email_verified_at IS NOT NULL FOR UPDATE", username)
+		u := q.one("SELECT id FROM users WHERE username=$1 FOR UPDATE", username)
 		id := u["id"]
 		require(q.find("SELECT 1 FROM staff_mfa WHERE user_id=$1", id) != nil, 422, "enroll the authenticator on /account before granting admin")
 		q.exec("UPDATE users SET role='admin' WHERE id=$1", id)
 		q.exec("DELETE FROM sessions WHERE user_id=$1", id)
-		q.exec("DELETE FROM mail_links WHERE user_id=$1", id)
 		audit(q, nil, "staff.make_admin", id, nil)
 	})
 	return nil
@@ -143,13 +141,12 @@ func (s *Store) MakeAdmin(ctx context.Context, username string) (err error) {
 func (s *Store) RotateStaffKey(ctx context.Context, username string) (display string, err error) {
 	defer commandError(&err)
 	s.transaction(ctx, func(q queries) {
-		u := q.one("SELECT u.id,"+staffFlags+" FROM users u WHERE username=$1 AND email_verified_at IS NOT NULL FOR UPDATE", username)
+		u := q.one("SELECT u.id,"+staffFlags+" FROM users u WHERE username=$1 FOR UPDATE", username)
 		require(u["privileged"] == true, 403, "account has no staff access")
 		id := num(u["id"])
 		key, sealed := s.newFactor(id)
 		q.exec("INSERT INTO staff_mfa(user_id,secret) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET secret=excluded.secret,last_step=-1", id, sealed)
 		q.exec("DELETE FROM sessions WHERE user_id=$1", id)
-		q.exec("DELETE FROM mail_links WHERE user_id=$1", id)
 		audit(q, nil, "staff.rotate_factor", id, nil)
 		display = key
 	})

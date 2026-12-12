@@ -121,13 +121,8 @@ func react(c *call) any {
 	} else if typ == "post" {
 		c.one("SELECT id FROM group_posts WHERE id=$1", target)
 	} else {
-		if v := c.form["translation_id"]; v != nil {
-			t := c.admission(integer(v, "translation_id", 1, 1<<60))
-			require(num(t["chapter_id"]) == target, 422, "target")
-		} else {
-			// Older clients send only a chapter ID for the shared chapter reaction.
-			c.one("SELECT ch.id"+variants+" AND ch.id=$1 AND (t.coin_price=0 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=$2)) LIMIT 1", target, c.uid)
-		}
+		t := c.admission(c.int("translation_id", 1, 1<<60))
+		require(num(t["chapter_id"]) == target, 422, "target")
 	}
 	c.atomic(func() {
 		c.lockUser(c.uid)

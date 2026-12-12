@@ -52,7 +52,6 @@ type call struct {
 	api                 bool
 	status              int
 	name                string
-	after               []func()
 }
 type endpoint func(*call) any
 type redirect string
@@ -169,9 +168,6 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 			}
 			panic(failure{401, "ورود لازم است"})
 		}
-		if access == "verified" || access == "publisher" || access == "admin" {
-			require(c.user["email_verified_at"] != nil, 403, "ایمیل را تأیید کنید")
-		}
 		switch access {
 		case "admin", "comments", "series", "tickets":
 			require(c.can(access), 403, "دسترسی مجاز نیست")
@@ -193,10 +189,10 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 			}
 		}
 		out := fn(c)
-		for _, f := range c.after {
-			f()
-		}
 		switch v := out.(type) {
+		case panelRedirect:
+			w.Header().Set("Location", string(v))
+			w.WriteHeader(http.StatusTemporaryRedirect)
 		case redirect:
 			http.Redirect(w, r, string(v), 303)
 		case fileBody:
@@ -336,7 +332,7 @@ func (c *call) loadSession() {
 		raw = cookie.Value
 	}
 	if len(raw) == 64 {
-		row := c.find(`SELECT s.digest,s.csrf,s.mfa_verified,u.id,username,email,u.role,email_verified_at,pending_email,phone,preferences,
+		row := c.find(`SELECT s.digest,s.csrf,s.mfa_verified,u.id,username,email,u.role,phone,preferences,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='comments') AS comments,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='series') AS series,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='tickets') AS tickets,
@@ -360,7 +356,7 @@ func (c *call) loadSession() {
 	}
 	c.uid = num(c.session["user_id"])
 	if c.uid != 0 && c.user["privileged"] == true {
-		require(!c.api && c.session["mfa_verified"] == true && c.user["email_verified_at"] != nil, 401, "ورود کارکنان فقط از وب‌سایت امکان‌پذیر است")
+		require(!c.api && c.session["mfa_verified"] == true, 401, "ورود کارکنان فقط از وب‌سایت امکان‌پذیر است")
 	}
 }
 func (c *call) render(m Row) {

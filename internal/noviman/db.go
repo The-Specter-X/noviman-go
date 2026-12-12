@@ -18,11 +18,11 @@ import (
 var migrations embed.FS
 
 type Config struct {
-	SendMail             MailSender
-	MFAKey               []byte
-	DSN, DataDir, Origin string
-	Production           bool
-	TrustedProxies       TrustedProxies
+	ComicHost      *ComicHost
+	MFAKey         []byte
+	DSN, DataDir   string
+	Production     bool
+	TrustedProxies TrustedProxies
 }
 type Store struct {
 	DB     *sql.DB
@@ -172,14 +172,17 @@ func (s *Store) Migrate(ctx context.Context) (err error) {
 		q.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
 		files, e := migrations.ReadDir("migrations")
 		check(e)
-		for _, file := range files {
-			if q.find("SELECT 1 FROM schema_migrations WHERE name=$1", file.Name()) != nil {
-				continue
+		applied := q.rows("SELECT name FROM schema_migrations ORDER BY name")
+		for i, row := range applied {
+			if i >= len(files) || row["name"] != files[i].Name() {
+				panic(errors.New("unexpected schema history, use a fresh database for this pre-release"))
 			}
+		}
+		for _, file := range files[len(applied):] {
 			source, e := migrations.ReadFile("migrations/" + file.Name())
 			check(e)
 			q.exec(string(source))
-			if file.Name() == "001.sql" {
+			if file.Name() == "001_core.sql" {
 				seedDefaults(q)
 			}
 			q.exec("INSERT INTO schema_migrations(name) VALUES ($1)", file.Name())

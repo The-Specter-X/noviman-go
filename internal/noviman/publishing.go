@@ -15,7 +15,7 @@ func audit(q queries, uid any, action string, id any, data Row) {
 	q.exec("INSERT INTO audit_logs(user_id,action,subject,data,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6)", uid, action, str(id), jsonString(data), now(), now())
 }
 func (c *call) projects() []Row {
-	sql := "SELECT p.id,p.group_id,p.novel_id,n.title,g.name FROM projects p JOIN published_novels n ON n.id=p.novel_id JOIN translation_groups g ON g.id=p.group_id"
+	sql := "SELECT p.id,p.group_id,p.novel_id,n.title,n.format,g.name FROM projects p JOIN published_novels n ON n.id=p.novel_id JOIN translation_groups g ON g.id=p.group_id"
 	var args []any
 	if c.user["role"] != "admin" {
 		sql += " WHERE EXISTS(SELECT 1 FROM group_user WHERE user_id=$1 AND group_id=p.group_id)"
@@ -42,8 +42,11 @@ func edit(c *call) any {
 	if c.r.PathValue("id") != "" {
 		m := c.one("SELECT group_id FROM translations WHERE id=$1", c.id())
 		c.canPublish(m["group_id"])
-		t := c.one("SELECT t.*,ch.number,p.id AS project_id FROM translations t JOIN chapters ch ON ch.id=t.chapter_id JOIN published_novels n ON n.id=ch.novel_id JOIN projects p ON p.novel_id=ch.novel_id AND p.group_id=t.group_id WHERE t.id=$1", c.id())
+		t := c.one("SELECT t.*,ch.number,n.format,p.id AS project_id FROM translations t JOIN chapters ch ON ch.id=t.chapter_id JOIN published_novels n ON n.id=ch.novel_id JOIN projects p ON p.novel_id=ch.novel_id AND p.group_id=t.group_id WHERE t.id=$1", c.id())
 		p["translation"] = t
+		if t["format"] == "comic" {
+			p["panels"] = c.one("SELECT count(*) AS total FROM comic_segments WHERE translation_id=$1 AND revision=$2", c.id(), t["version"])["total"]
+		}
 		if ts, e := time.Parse(time.DateTime, str(t["scheduled_at"])); e == nil {
 			loc, e := time.LoadLocation("Asia/Tehran")
 			check(e)
@@ -58,13 +61,13 @@ func edit(c *call) any {
 	return p
 }
 func carryPanels(q queries, id, from, to any) {
-	q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file) SELECT translation_id,$1,position,width,height,file FROM comic_segments WHERE translation_id=$2 AND revision=$3", to, id, from)
+	q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file,remote) SELECT translation_id,$1,position,width,height,file,remote FROM comic_segments WHERE translation_id=$2 AND revision=$3", to, id, from)
 }
 func saveTranslation(c *call) any {
 	project := c.int("project_id", 1, 1<<60)
 	number := c.int("number", 1, 100000)
 	title := c.text("title", 200, true)
-	body := c.text("body", 250000, true)
+	body := c.text("body", 250000, false)
 	paid := c.form["paid"] != nil && c.boolean("paid")
 	state := c.choice("state", "draft", "published", "scheduled")
 	version := c.int("version", 0, 1<<31)
@@ -79,8 +82,16 @@ func saveTranslation(c *call) any {
 	p := c.one("SELECT group_id,novel_id FROM projects WHERE id=$1", project)
 	var id int64
 	c.atomic(func() {
-		c.one("SELECT id FROM published_novels WHERE id=$1 FOR UPDATE", p["novel_id"])
+		n := c.one("SELECT format FROM published_novels WHERE id=$1 FOR UPDATE", p["novel_id"])
 		c.canPublish(p["group_id"])
+		if n["format"] == "comic" {
+			require(body == "", 422, "متن فصل را برای کمیک خالی بگذارید")
+			if state != "draft" {
+				require(c.r.PathValue("id") != "" && c.find("SELECT 1 FROM comic_segments WHERE translation_id=$1 AND revision=$2 LIMIT 1", c.id(), version) != nil, 422, "ابتدا پیش‌نویس را ذخیره و تصاویر کمیک را ثبت کنید")
+			}
+		} else {
+			require(body != "", 422, "متن فصل الزامی است")
+		}
 		ch := c.find("SELECT id FROM chapters WHERE novel_id=$1 AND number=$2", p["novel_id"], number)
 		var chapter any
 		if ch == nil {

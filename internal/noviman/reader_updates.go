@@ -79,7 +79,7 @@ func unlockCoins(c *call) any {
 }
 
 func (c *call) groupPublisher(id int64) bool {
-	return c.uid != 0 && c.user["email_verified_at"] != nil && (c.user["role"] == "admin" ||
+	return c.uid != 0 && (c.user["role"] == "admin" ||
 		c.find("SELECT user_id FROM group_user WHERE group_id=$1 AND user_id=$2 AND role='owner'", id, c.uid) != nil)
 }
 

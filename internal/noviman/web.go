@@ -19,10 +19,7 @@ func settings(c *call) any {
 	c.exec("UPDATE users SET preferences=$1 WHERE id=$2", jsonString(Row{"theme": theme, "font_size": size}), c.uid)
 	return c.saved()
 }
-func emptyPage(c *call) any { return Row{} }
-func resetPage(c *call) any {
-	return Row{"token": c.r.PathValue("token"), "email": c.r.URL.Query().Get("email")}
-}
+func emptyPage(c *call) any               { return Row{} }
 func webNovelAction(fn endpoint) endpoint { return func(c *call) any { c.webNovel(); return fn(c) } }
 func webGroup(fn endpoint) endpoint {
 	return func(c *call) any {

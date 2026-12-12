@@ -166,7 +166,7 @@ func TestWebStaff(t *testing.T) {
 
 func TestNotificationBatches(t *testing.T) {
 	s, q := seededStore(t)
-	q.exec("INSERT INTO users(name,username,email,password) SELECT 'name','bulk'||i,'bulk'||i||'@example.test','disabled' FROM generate_series(1,512) i")
+	q.exec("INSERT INTO users(name,username,email,password) SELECT 'name','bulk'||i,'bulk'||i||'@example.test',$1 FROM generate_series(1,512) i", passwordHash(token()+"A7!x"))
 	q.exec("INSERT INTO follows(user_id,group_id) SELECT id,1 FROM users WHERE username LIKE 'bulk%'")
 	q.exec("INSERT INTO reader_settings(user_id,group_alerts) SELECT id,false FROM users WHERE username='bulk1'")
 	n := num(q.one("SELECT count(*) AS n FROM follows WHERE group_id=1")["n"]) - 1
@@ -226,7 +226,7 @@ func TestRankingOrder(t *testing.T) {
 	guest := client{server: NewServer(s)}
 	// Include several completions and purchases by one account on one series.
 	q.exec("INSERT INTO reading_progress(user_id,translation_id,percent,completed_at) SELECT 1,t.id,100,now() FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=2 ON CONFLICT DO NOTHING")
-	q.exec("INSERT INTO entitlements(user_id,translation_id) SELECT 1,t.id FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=2 ON CONFLICT DO NOTHING")
+	q.exec("INSERT INTO entitlements(user_id,translation_id,source) SELECT 1,t.id,'test' FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=2 ON CONFLICT DO NOTHING")
 	q.exec("INSERT INTO ratings(user_id,novel_id,score) VALUES(1,1,5),(1,2,9) ON CONFLICT(user_id,novel_id) DO UPDATE SET score=excluded.score")
 	q.exec("UPDATE novels SET visibility='suspended' WHERE id=3")
 	reference := map[string]string{

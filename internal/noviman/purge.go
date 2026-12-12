@@ -19,7 +19,7 @@ func purgeSeries(c *call) any {
 	code := c.text("code", 6, true)
 	c.s.rate("staff-mfa/"+str(c.uid), 6)
 	c.atomic(func() {
-		admin := c.one("SELECT password FROM users WHERE id=$1 AND role='admin' AND email_verified_at IS NOT NULL FOR UPDATE", c.uid)
+		admin := c.one("SELECT password FROM users WHERE id=$1 AND role='admin' FOR UPDATE", c.uid)
 		require(matches(str(admin["password"]), password), 403, "رمز فعلی نادرست است")
 		n := c.one("SELECT visibility,slug,moderation_version FROM novels WHERE id=$1 FOR UPDATE", id)
 		require(n["visibility"] == "deleted" && num(n["moderation_version"]) == version, 409, "اثر باید در وضعیت حذف‌شده باشد. صفحه را تازه کنید.")

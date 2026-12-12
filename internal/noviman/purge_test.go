@@ -20,6 +20,7 @@ func TestPermanentPurge(t *testing.T) {
 	q.exec("INSERT INTO reading_progress(user_id,translation_id,percent,opened_at) VALUES(1,$1,53,now())", tid)
 	q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file) VALUES($1,1,0,10,10,'comics/archive/0.webp')", tid)
 	q.exec("INSERT INTO comments(user_id,novel_id,body,image) VALUES(1,$1,'example','comments/test.webp')", id)
+	q.exec("INSERT INTO comic_segments(translation_id,revision,position,width,height,file,remote) VALUES($1,2,0,10,10,'comics/recorded/0001.webp',true)", tid)
 	files := []string{"private/comics/archive/0.webp", "public/comments/test.webp"}
 	for _, file := range files {
 		path := filepath.Join(s.Config.DataDir, file)
@@ -70,6 +71,7 @@ func TestPermanentPurge(t *testing.T) {
 			t.Fatalf("missing series from %s", section)
 		}
 	}
+	q.one("SELECT 1 FROM remote_removals WHERE filename='comics/recorded/0001.webp'")
 	if err := s.CleanRemovedMedia(t.Context()); err != nil {
 		t.Fatal(err)
 	}
