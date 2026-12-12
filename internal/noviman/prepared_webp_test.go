@@ -12,6 +12,7 @@ import (
 func TestPreparedComic(t *testing.T) {
 	s, q := seededStore(t)
 	id := num(q.one("SELECT min(id) AS id FROM translations")["id"])
+	q.exec("UPDATE novels SET format='comic' WHERE id=1")
 	dir := t.TempDir()
 	panel := image.NewRGBA(image.Rect(0, 0, 48, 100))
 	panel.Set(12, 12, color.White)
@@ -42,11 +43,19 @@ func TestPreparedComic(t *testing.T) {
 	if err = saveWebP(filepath.Join(dir, "2.webp"), image.NewRGBA(image.Rect(0, 0, 50, 1800))); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ImportComic(t.Context(), id, dir); err != nil {
+	if err = s.ImportComic(t.Context(), id, dir); err == nil {
+		t.Fatal("oversized page should be rejected")
+	}
+	if err = os.Remove(filepath.Join(dir, "2.webp")); err != nil {
 		t.Fatal(err)
 	}
-	rows := q.rows("SELECT height FROM comic_segments s JOIN translations t ON t.id=s.translation_id AND t.version=s.revision WHERE t.id=$1 ORDER BY position", id)
-	if len(rows) != 3 || num(rows[1]["height"]) > 1600 || num(rows[1]["height"])+num(rows[2]["height"]) != 1800 {
-		t.Fatal("tall WebP split incorrectly")
+	if err = os.WriteFile(filepath.Join(dir, "2.png"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s.ImportComic(t.Context(), id, dir) == nil {
+		t.Fatal("non-WebP accepted")
+	}
+	if num(q.one("SELECT count(*) AS n FROM comic_segments WHERE translation_id=$1", id)["n"]) != 1 {
+		t.Fatal("invalid import changed published panels")
 	}
 }

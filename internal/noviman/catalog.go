@@ -280,7 +280,7 @@ func content(c *call) any {
 			}
 			out["neighbors"] = Row{"before": before, "after": after}
 		}
-		ss := c.rows("SELECT id,width,height FROM comic_segments WHERE translation_id=$1 AND revision=$2 ORDER BY position", id, r["version"])
+		ss := c.panelManifest(id, r["version"])
 		if len(ss) > 0 {
 			require(!c.api || c.r.URL.Query().Get("format") == "segments", 406, "نمایش کمیک پشتیبانی نمی‌شود")
 			out["segments"] = ss
@@ -299,15 +299,6 @@ func content(c *call) any {
 		}
 	})
 	return out
-}
-func segment(c *call) any {
-	var f string
-	c.atomic(func() {
-		r := c.admission(c.id())
-		require(str(r["version"]) == c.r.PathValue("revision"), 404, "نسخهٔ نامعتبر")
-		f = str(c.one("SELECT file FROM comic_segments WHERE id=$1 AND translation_id=$2 AND revision=$3", c.r.PathValue("segment"), c.id(), r["version"])["file"])
-	})
-	return c.media("private", f)
 }
 func (c *call) media(dir, name string) fileBody {
 	require(filepath.IsLocal(name), 404, "یافت نشد")

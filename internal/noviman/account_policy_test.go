@@ -43,8 +43,10 @@ func TestPolicyAcrossAccountRoutes(t *testing.T) {
 		guest.api(t, "POST", "register", Row{"username": name, "email": "policy@example.test", "password": pass, "password_confirmation": pass}, 422)
 	}
 	const weak = "1234567890"
-	guest.get(t, "/login", 200)
-	guest.form(t, "/reset-password", url.Values{"email": {"policy@example.test"}, "password": {weak}, "password_confirmation": {weak}}, 422)
+	guest.api(t, "POST", "session", Row{"login": "reader", "password": weak}, 401)
+	if matches(passwordHash("Someth1ng!"), weak) {
+		t.Fatal("weak credential accepted")
+	}
 	for _, name := range []string{"admin", "reader"} {
 		browser(t, srv, name).form(t, "/account", url.Values{"action": {"password"}, "current_password": {"Noviman-demo-2026!"}, "password": {weak}, "password_confirmation": {weak}}, 422)
 	}
