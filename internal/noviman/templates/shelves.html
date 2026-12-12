@@ -1,0 +1,64 @@
+{{define "home"}}
+  {{with .spotlight}}
+    <section class="book spotlight" aria-label="تازه‌ترین انتشار">
+      <div class="featured-copy">
+        <span class="overline">تازه‌ترین انتشار</span>
+        <h1><a href="/novels/{{.slug}}">{{.title}}</a></h1>
+        <div class="byline"><bdi>{{.author}}</bdi><span>{{if eqs .format "comic"}}کمیک{{else}}رمان{{end}}</span><span>{{fa .chapters}} فصل</span></div>
+        <p>{{.synopsis}}</p>
+        <div class="feature-links">
+          <a class="button" href="/novels/{{.slug}}">مشاهدهٔ اثر <span aria-hidden="true">←</span></a>
+          {{with .recent}}<details><summary>آخرین ترجمه‌ها</summary>{{template "recent" .}}</details>{{end}}
+        </div>
+      </div>
+    </section>
+  {{end}}
+  <div class="shelves">
+    <section>
+      <div class="section-title"><h2>آخرین به‌روزرسانی‌ها</h2><a href="/browse">همهٔ آثار <span aria-hidden="true">←</span></a></div>
+      {{if .spotlight}}{{if gt (len .data) 1}}{{template "books" (dict "data" (slice .data 1))}}{{end}}{{else}}{{template "books" .}}{{end}}
+    </section>
+    <aside class="popular">
+      <h2>بیشترین نشان‌گذاری</h2>
+      {{$period := .query.Get "period"}}
+      <nav class="tabs" aria-label="بازهٔ زمانی">
+        <a href="/?period=week#popular" {{if and (ne $period "all") (ne $period "month")}}aria-current="true"{{end}}>هفته</a>
+        <a href="/?period=month#popular" {{if eq $period "month"}}aria-current="true"{{end}}>ماه</a>
+        <a href="/?period=all#popular" {{if eq $period "all"}}aria-current="true"{{end}}>همه</a>
+      </nav>
+      <ol id="popular">{{range .popular}}
+        <li><a href="/novels/{{.slug}}">
+          <b aria-hidden="true">{{fa .rank}}</b>
+          <img alt="" width="42" height="59" src="/assets/covers/{{.cover}}.svg" loading="lazy">
+          <span>{{.title}}<small>{{.author}}</small></span>
+        </a></li>
+      {{else}}<li>هنوز اثری ثبت نشده است.</li>{{end}}</ol>
+    </aside>
+  </div>
+{{end}}
+
+{{define "recent"}}
+  <ul class="recent">{{range .}}<li><a href="{{.url}}"><span>{{.group}}</span><b>فصل {{fa .number}}</b></a></li>{{end}}</ul>
+{{end}}
+
+{{define "books"}}
+  <div class="books">{{range .data}}
+    <article class="book volume">
+      <a href="/novels/{{.slug}}">
+        <div class="poster">
+          <img src="/assets/covers/{{.cover}}.svg" alt="" loading="lazy" width="240" height="340">
+          <span>{{if eqs .format "comic"}}کمیک · {{end}}{{fa .chapters}} فصل</span>
+        </div>
+        <h3>{{.title}}</h3>
+        <small>{{.author}}</small>
+      </a>
+      {{with .recent}}
+        {{if gt (len .) 2}}
+          {{template "recent" (slice . 0 2)}}
+          <details class="other"><summary>{{fa (len (slice . 2))}} ترجمهٔ دیگر</summary>{{template "recent" (slice . 2)}}</details>
+        {{else}}{{template "recent" .}}{{end}}
+      {{end}}
+    </article>
+    {{else}}<p>اثری پیدا نشد.</p>{{end}}
+  </div>
+{{end}}

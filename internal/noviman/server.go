@@ -67,9 +67,21 @@ func token() string {
 	return hex.EncodeToString(b[:])
 }
 func digest(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
+func faNumber(value any) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return '۰' + (r - '0')
+		}
+		if r == '.' {
+			return '٫'
+		}
+		return r
+	}, str(value))
+}
+
 func NewServer(s *Store) *Server {
 	srv := &Server{Store: s, mux: http.NewServeMux(), limits: map[string]window{}}
-	funcs := template.FuncMap{"passwordHelp": func() string { return passwordHelp }, "eqs": func(a, b any) bool { return str(a) == str(b) }, "hasQuery": func(q url.Values, k string, v any) bool { return slices.Contains(q[k], str(v)) }, "dict": func(kv ...any) Row {
+	funcs := template.FuncMap{"fa": faNumber, "passwordHelp": func() string { return passwordHelp }, "eqs": func(a, b any) bool { return str(a) == str(b) }, "hasQuery": func(q url.Values, k string, v any) bool { return slices.Contains(q[k], str(v)) }, "dict": func(kv ...any) Row {
 		r := Row{}
 		for i := 0; i+1 < len(kv); i += 2 {
 			r[str(kv[i])] = kv[i+1]
