@@ -417,7 +417,7 @@ func TestPlatform(t *testing.T) {
 		editor.get(t, "/workspace", 200)
 		editor.get(t, "/workspace/new", 200)
 		editor.get(t, "/workspace/2/edit", 403)
-		vals := url.Values{"project_id": {"1"}, "number": {"55"}, "title": {"new translation"}, "body": {"protected draft"}, "state": {"draft"}, "version": {"0"}, "coin_price": {"0"}}
+		vals := url.Values{"project_id": {"1"}, "number": {"55"}, "title": {"new translation"}, "body": {"protected draft"}, "state": {"draft"}, "version": {"0"}}
 		w := editor.form(t, "/workspace", vals, 303)
 		path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")
 		id := one("SELECT id FROM translations WHERE title='new translation'")

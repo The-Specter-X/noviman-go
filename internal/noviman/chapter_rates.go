@@ -17,8 +17,7 @@ func adminRate(c *call) any {
 	kind := c.choice("kind", "novel", "comic")
 	coins := c.int("coins", 1, 100000)
 	c.atomic(func() {
-		c.exec("SELECT kind FROM chapter_rates WHERE kind=$1 FOR UPDATE", kind)
-		if row := c.one("SELECT coins FROM chapter_rates WHERE kind=$1", kind); row["coins"] != nil {
+		if row := c.one("SELECT coins FROM chapter_rates WHERE kind=$1 FOR UPDATE", kind); row["coins"] != nil {
 			require(num(row["coins"]) == coins, 409, "نرخ ثابت از قبل تعیین شده است")
 			return
 		}

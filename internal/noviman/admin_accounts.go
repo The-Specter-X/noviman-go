@@ -91,7 +91,6 @@ func adminCredit(c *call) any {
 	require(err == nil, 422, "operation")
 	c.atomic(func() {
 		c.lockUser(id)
-		c.one("SELECT id FROM users WHERE id=$1", id)
 		if old := c.find("SELECT a.user_id,a.admin_id,w.coins,w.description FROM admin_credits a JOIN wallet_entries w ON w.id=a.entry_id WHERE a.operation=$1", op.String()); old != nil {
 			require(num(old["user_id"]) == id && num(old["admin_id"]) == c.uid && num(old["coins"]) == amount && old["description"] == reason, 409, "این درخواست قبلاً با جزئیات دیگری ثبت شده است")
 			return

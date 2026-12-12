@@ -76,17 +76,17 @@ func webRankings(c *call) any {
 func home(c *call) any {
 	p := catalog(c).(Row)
 	period := c.r.URL.Query().Get("period")
-	sql := "(SELECT COUNT(*) FROM bookmarks b WHERE b.novel_id=n.id AND b.active"
+	sql := popularBooks
 	args := []any{}
 	if period != "all" {
 		days := 7
 		if period == "month" {
 			days = 30
 		}
-		sql += " AND b.created_at>=$1"
-		args = append(args, time.Now().UTC().AddDate(0, 0, -days).Format(time.DateTime))
+		sql += " AND created_at>=$1"
+		args = append(args, time.Now().UTC().AddDate(0, 0, -days))
 	}
-	p["popular"] = c.rows(novelQuery+" ORDER BY "+sql+") DESC,n.id DESC LIMIT 10", args...)
+	p["popular"] = c.rows(scoredNovels(sql)+" ORDER BY metric.score DESC NULLS LAST,n.id DESC LIMIT 10", args...)
 	byID := map[int64]Row{}
 	ids := []int64{}
 	for _, n := range p["data"].([]Row) {
@@ -136,7 +136,8 @@ func preference(c *call) any {
 	return redirect(dest)
 }
 func webDetail(c *call) any {
-	n := c.webNovel()
+	n := c.one(novelQuery+" AND n.slug=$1", c.r.PathValue("slug"))
+	c.r.SetPathValue("id", str(n["id"]))
 	c.addGenres([]Row{n})
 	p := chapters(c).(Row)
 	p["novel"] = n

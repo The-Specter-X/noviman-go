@@ -66,9 +66,6 @@ func saveTranslation(c *call) any {
 	title := c.text("title", 200, true)
 	body := c.text("body", 250000, true)
 	paid := c.form["paid"] != nil && c.boolean("paid")
-	if _, legacy := c.form["coin_price"]; legacy {
-		paid = c.int("coin_price", 0, 100000) > 0
-	}
 	state := c.choice("state", "draft", "published", "scheduled")
 	version := c.int("version", 0, 1<<31)
 	var scheduled any
@@ -77,7 +74,7 @@ func saveTranslation(c *call) any {
 		check(e)
 		at, e := time.ParseInLocation("2006-01-02T15:04", c.text("scheduled_at", 20, true), loc)
 		require(e == nil && at.After(time.Now()), 422, "scheduled_at")
-		scheduled = at.UTC().Format(time.DateTime)
+		scheduled = at.UTC()
 	}
 	p := c.one("SELECT group_id,novel_id FROM projects WHERE id=$1", project)
 	var id int64

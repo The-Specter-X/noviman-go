@@ -24,16 +24,8 @@ func readerSettings(c *call) any {
 	}
 	key := c.choice("key", "auto_unlock", "chapter_alerts", "status_alerts", "group_alerts")
 	value := c.boolean("value")
-	var result Row
-	c.atomic(func() {
-		c.lockUser(c.uid)
-		if c.find("SELECT user_id FROM reader_settings WHERE user_id=$1", c.uid) == nil {
-			c.exec("INSERT INTO reader_settings(user_id) VALUES($1)", c.uid)
-		}
-		c.exec("UPDATE reader_settings SET "+key+"=$1 WHERE user_id=$2", value, c.uid)
-		result = c.readerPreferences()
-	})
-	return result
+	// The field name comes exclusively from the allow-list above.
+	return c.one("INSERT INTO reader_settings(user_id,"+key+") VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET "+key+"=EXCLUDED."+key+" RETURNING auto_unlock,chapter_alerts,status_alerts,group_alerts", c.uid, value)
 }
 
 func unlockCoins(c *call) any {

@@ -203,3 +203,35 @@ func TestAuthenticatorVector(t *testing.T) {
 		t.Fatal("invalid authenticator code")
 	}
 }
+
+func TestRankingOrder(t *testing.T) {
+	s, q := seededStore(t)
+	guest := client{server: NewServer(s)}
+	// Include several completions and purchases by one account on one series.
+	q.exec("INSERT INTO reading_progress(user_id,translation_id,percent,completed_at) SELECT 1,t.id,100,now() FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=2 ON CONFLICT DO NOTHING")
+	q.exec("INSERT INTO entitlements(user_id,translation_id) SELECT 1,t.id FROM translations t JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=2 ON CONFLICT DO NOTHING")
+	q.exec("INSERT INTO ratings(user_id,novel_id,score) VALUES(1,1,5),(1,2,9) ON CONFLICT(user_id,novel_id) DO UPDATE SET score=excluded.score")
+	q.exec("UPDATE novels SET visibility='suspended' WHERE id=3")
+	reference := map[string]string{
+		"rankings?sort=readers": "SELECT count(DISTINCT user_id) FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id AND p.completed_at IS NOT NULL",
+		"rankings?sort=buyers":  "SELECT count(DISTINCT user_id) FROM entitlements e JOIN translations t ON t.id=e.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id",
+		"novels?sort=popular":   "SELECT count(*) FROM bookmarks WHERE novel_id=n.id AND active",
+		"novels?sort=rating":    "SELECT (COALESCE(sum(score),0)+140.0)/(count(*)+20) FROM ratings WHERE novel_id=n.id",
+	}
+	for route, score := range reference {
+		want := q.rows("SELECT n.id FROM published_novels n ORDER BY (" + score + ") DESC,n.id")
+		got := guest.api(t, "GET", route, nil, 200)["data"].([]any)
+		limit := 24
+		if strings.HasPrefix(route, "rankings") {
+			limit = 20
+		}
+		if len(got) != min(limit, len(want)) {
+			t.Fatalf("unexpected length for %s", route)
+		}
+		for i, row := range got {
+			if num(row.(map[string]any)["id"]) != num(want[i]["id"]) {
+				t.Fatalf("%s incorrect rank %d", route, i+1)
+			}
+		}
+	}
+}

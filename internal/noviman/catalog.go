@@ -12,7 +12,10 @@ import (
 const published = "t.state='published' AND t.published_at<=statement_timestamp()"
 const publicNovel = "n.visibility='active' AND n.published_at<=statement_timestamp()"
 const chaptersOf = " FROM chapters ch JOIN translations t ON t.chapter_id=ch.id WHERE ch.novel_id=n.id AND " + published
-const bookmarkCount = "(SELECT COUNT(*) FROM bookmarks b WHERE b.novel_id=n.id AND b.active)"
+const popularBooks = "SELECT novel_id, count(*) AS score FROM bookmarks WHERE active"
+const readersByNovel = "SELECT ch.novel_id, count(DISTINCT p.user_id) AS score FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.completed_at IS NOT NULL"
+const buyersByNovel = "SELECT ch.novel_id, count(DISTINCT e.user_id) AS score FROM entitlements e JOIN translations t ON t.id=e.translation_id JOIN chapters ch ON ch.id=t.chapter_id"
+const ratingsByNovel = "SELECT novel_id, (sum(score)+140.0)/(count(*)+20) AS score FROM ratings"
 const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,(SELECT COUNT(DISTINCT ch.id)" + chaptersOf + ") AS chapters,(SELECT MAX(ch.number)" + chaptersOf + ") AS latest_chapter,(SELECT AVG(score)::double precision FROM ratings WHERE novel_id=n.id) AS rating"
 const novelQuery = "SELECT " + novelFields + " FROM novels n WHERE " + publicNovel
 const variantJoins = " FROM translations t JOIN chapters ch ON t.chapter_id=ch.id JOIN novels n ON n.id=ch.novel_id JOIN translation_groups g ON g.id=t.group_id"
@@ -44,8 +47,14 @@ func (c *call) addGenres(ns []Row) {
 		n["genres"] = append(n["genres"].([]string), str(v["name"]))
 	}
 }
-func (c *call) novelPage(extra string, args []any, size int) Row {
-	p := c.page(novelQuery+extra, args, size)
+
+// Aggregate each ranking once. An outer join keeps books without activity in
+// the result, including the seven-point prior for unrated books.
+func scoredNovels(aggregate string) string {
+	return "SELECT " + novelFields + " FROM novels n LEFT JOIN (" + aggregate + " GROUP BY 1) metric ON metric.novel_id=n.id WHERE " + publicNovel
+}
+func (c *call) novelPage(query string, args []any, size int) Row {
+	p := c.page(query, args, size)
 	c.addGenres(p["data"].([]Row))
 	return p
 }
@@ -80,24 +89,46 @@ func catalog(c *call) any {
 	if q.Get("hide") == "1" && c.uid != 0 {
 		filter.WriteString(" AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE user_id=" + bind(&args, c.uid) + " AND novel_id=n.id AND active)")
 	}
-	sort := map[string]string{"": "n.last_release_at DESC NULLS LAST", "updated": "n.last_release_at DESC NULLS LAST", "newest": "n.published_at DESC", "alphabet": "n.title", "popular": bookmarkCount + " DESC", "rating": "(SELECT (COALESCE(SUM(score),0)+140.0)/(COUNT(*)+20) FROM ratings WHERE novel_id=n.id) DESC"}[q.Get("sort")]
-	require(sort != "", 422, "sort")
+	query, sort := novelQuery, "n.last_release_at DESC NULLS LAST"
+	switch q.Get("sort") {
+	case "", "updated":
+	case "newest":
+		sort = "n.published_at DESC"
+	case "alphabet":
+		sort = "n.title"
+	case "popular":
+		query, sort = scoredNovels(popularBooks), "metric.score DESC NULLS LAST"
+	case "rating":
+		query, sort = scoredNovels(ratingsByNovel), "COALESCE(metric.score,7) DESC"
+	default:
+		panic(failure{422, "sort"})
+	}
 	size := 24
 	if c.r.URL.Path == "/" {
 		size = 20
 	}
-	return c.novelPage(filter.String()+" ORDER BY "+sort+",n.id", args, size)
+	return c.novelPage(query+filter.String()+" ORDER BY "+sort+",n.id", args, size)
 }
 func rankings(c *call) any {
 	if !c.api && c.r.URL.Query().Get("type") == "groups" {
 		return groupDirectory(c)
 	}
-	metrics := map[string]string{"readers": "(SELECT COUNT(DISTINCT p.user_id) FROM reading_progress p JOIN translations t ON p.translation_id=t.id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id AND p.completed_at IS NOT NULL) DESC", "buyers": "(SELECT COUNT(DISTINCT e.user_id) FROM entitlements e JOIN translations t ON e.translation_id=t.id JOIN chapters ch ON ch.id=t.chapter_id WHERE ch.novel_id=n.id) DESC", "oldest": "n.published_at", "newest": "n.published_at DESC", "alphabet": "n.title"}
-	sort := metrics[c.r.URL.Query().Get("sort")]
-	if sort == "" {
-		sort = bookmarkCount + " DESC"
+	query, sort := novelQuery, "metric.score DESC NULLS LAST"
+	switch c.r.URL.Query().Get("sort") {
+	case "oldest":
+		sort = "n.published_at"
+	case "newest":
+		sort = "n.published_at DESC"
+	case "alphabet":
+		sort = "n.title"
+	case "readers":
+		query = scoredNovels(readersByNovel)
+	case "buyers":
+		query = scoredNovels(buyersByNovel)
+	default:
+		query = scoredNovels(popularBooks)
 	}
-	return c.novelPage(" ORDER BY "+sort+",n.id", nil, 20)
+	return c.novelPage(query+" ORDER BY "+sort+",n.id", nil, 20)
 }
 func filters(c *call) any {
 	return Row{"genres": c.rows("SELECT id,name FROM genres ORDER BY name"), "groups": c.rows("SELECT id,name FROM translation_groups ORDER BY name"), "statuses": statuses}
@@ -109,7 +140,7 @@ func detail(c *call) any {
 }
 func group(c *call) any {
 	g := c.one("SELECT id,slug,name,bio FROM translation_groups WHERE id=$1", c.id())
-	p := c.novelPage(" AND EXISTS(SELECT 1 FROM projects WHERE novel_id=n.id AND group_id=$1) ORDER BY n.id", []any{c.id()}, 24)
+	p := c.novelPage(novelQuery+" AND EXISTS(SELECT 1 FROM projects WHERE novel_id=n.id AND group_id=$1) ORDER BY n.id", []any{c.id()}, 24)
 	for k, v := range g {
 		p[k] = v
 	}
@@ -117,7 +148,7 @@ func group(c *call) any {
 	return p
 }
 func library(c *call) any {
-	return c.novelPage(" AND EXISTS(SELECT 1 FROM bookmarks WHERE user_id=$1 AND active AND novel_id=n.id) ORDER BY n.title,n.id", []any{c.uid}, 24)
+	return c.novelPage(novelQuery+" AND EXISTS(SELECT 1 FROM bookmarks WHERE user_id=$1 AND active AND novel_id=n.id) ORDER BY n.title,n.id", []any{c.uid}, 24)
 }
 func owned(c *call) any    { return releasePage(c, true) }
 func releases(c *call) any { return releasePage(c, false) }
@@ -254,7 +285,9 @@ func content(c *call) any {
 			require(!c.api || c.r.URL.Query().Get("format") == "segments", 406, "نمایش کمیک پشتیبانی نمی‌شود")
 			out["segments"] = ss
 		} else {
-			out["body"] = c.one("SELECT body FROM translations WHERE id=$1", id)["body"]
+			current := c.find("SELECT body FROM translations WHERE id=$1 AND version=$2", id, r["version"])
+			require(current != nil, 409, "نسخهٔ فصل تغییر کرده است. دوباره تلاش کنید")
+			out["body"] = current["body"]
 		}
 		if c.staffReader() {
 			audit(c.queries, c.uid, "staff.read", id, Row{"revision": r["version"]})
@@ -292,7 +325,7 @@ func (c *call) media(dir, name string) fileBody {
 	return fileBody{b, "image/webp"}
 }
 func (c *call) webNovel() Row {
-	n := c.one(novelQuery+" AND n.slug=$1", c.r.PathValue("slug"))
+	n := c.one("SELECT id,title,slug FROM published_novels WHERE slug=$1", c.r.PathValue("slug"))
 	c.r.SetPathValue("id", str(n["id"]))
 	return n
 }
