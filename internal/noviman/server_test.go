@@ -3,6 +3,7 @@ package noviman
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -109,21 +110,62 @@ func browser(t *testing.T, s *Server, name string) *client {
 	t.Helper()
 	c := &client{server: s}
 	c.get(t, "/login", 200)
-	c.form(t, "/login", url.Values{"login": {name}, "password": {"Noviman-demo-2026!"}}, 303)
+	data := url.Values{"login": {name}, "password": {"Noviman-demo-2026!"}}
+	if name == "admin" {
+		seed, err := s.RotateStaffKey(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret, err := base32.StdEncoding.DecodeString(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.Set("code", totp(secret, time.Now().Unix()/30))
+	}
+	c.form(t, "/login", data, 303)
 	c.get(t, "/account", 200)
 	return c
 }
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	dsn := os.Getenv("NOVIMAN_TEST_DSN")
+	if dsn == "" {
+		t.Skip("set NOVIMAN_TEST_DSN to a disposable PostgreSQL database")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgresql" && u.Scheme != "postgres") {
+		t.Fatal("NOVIMAN_TEST_DSN must be a PostgreSQL URL")
+	}
+	cfg := Config{MFAKey: make([]byte, 32), DSN: dsn, DataDir: t.TempDir(), Origin: "http://127.0.0.1:8000"}
+	admin, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.DB.Close() })
+	schema := "test_" + token()[:20]
+	if _, err = admin.DB.Exec("CREATE SCHEMA " + schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.DB.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	params := u.Query()
+	params.Set("search_path", schema+",public")
+	u.RawQuery = params.Encode()
+	cfg.DSN = u.String()
+	s, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.DB.Close() })
+	return s
+}
+
 func TestPlatform(t *testing.T) {
-	cfg := Config{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8000"}
-	if d := os.Getenv("NOVIMAN_TEST_MARIADB_DSN"); d != "" {
-		cfg.Driver = "mysql"
-		cfg.DSN = d
-	}
-	s, e := Open(cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer s.DB.Close()
+	s := testStore(t)
+	var e error
 	ctx := context.Background()
 	if e = s.Migrate(ctx); e != nil {
 		t.Fatal(e)
@@ -146,7 +188,7 @@ func TestPlatform(t *testing.T) {
 	one := func(sql string, args ...any) int64 { return num(q.one(sql, args...)["id"]) }
 	free := one("SELECT t.id" + variants + " AND n.slug='city-of-last-stars' AND ch.number=2 ORDER BY t.id LIMIT 1")
 	paid := one("SELECT translation_id AS id FROM entitlements LIMIT 1")
-	locked := one("SELECT t.id"+variants+" AND ch.number=4 AND n.slug='city-of-last-stars' AND t.id<>? LIMIT 1", paid)
+	locked := one("SELECT t.id"+variants+" AND ch.number=4 AND n.slug='city-of-last-stars' AND t.id<>$1 LIMIT 1", paid)
 	t.Run("public pages and catalog types", func(t *testing.T) {
 		for _, p := range []string{"/", "/?page=2", "/browse?sort=rating", "/rankings?sort=buyers", "/rankings?type=groups", "/translators/mahnevis", slug, slug + "/chapter/1", "/store", "/register", "/forgot-password", "/pages/faq", "/comments/1"} {
 			guest.get(t, p, 200)
@@ -200,7 +242,7 @@ func TestPlatform(t *testing.T) {
 		body := Row{"kind": "comment", "body": "chapter comment", "translation_id": paid}
 		other.api(t, "POST", "novels/1/discussion", body, 403)
 		reader.api(t, "POST", "novels/1/discussion", body, 204)
-		id := one("SELECT id FROM comments WHERE body='chapter comment' AND translation_id=?", paid)
+		id := one("SELECT id FROM comments WHERE body='chapter comment' AND translation_id=$1", paid)
 		replies := fmt.Sprintf("comments/%d/replies", id)
 		other.api(t, "GET", replies, nil, 403)
 		reader.api(t, "GET", replies, nil, 200)
@@ -210,7 +252,7 @@ func TestPlatform(t *testing.T) {
 		other.api(t, "POST", "novels/1/discussion", body, 403)
 
 		art := "comments/discussion-test.webp"
-		q.exec("UPDATE comments SET image=? WHERE id=?", art, id)
+		q.exec("UPDATE comments SET image=$1 WHERE id=$2", art, id)
 		dir := filepath.Join(s.Config.DataDir, "public", "comments")
 		if e := os.MkdirAll(dir, 0700); e != nil {
 			t.Fatal(e)
@@ -226,7 +268,7 @@ func TestPlatform(t *testing.T) {
 		status(t, other.do("GET", "/api/v1/media/"+art, "", nil), 403)
 		status(t, guest.do("GET", "/storage/"+art, "", nil), 403)
 		guest.get(t, fmt.Sprintf("/comments/%d", id), 403)
-		tg := q.one("SELECT chapter_id,group_id FROM translations WHERE id=?", paid)
+		tg := q.one("SELECT chapter_id,group_id FROM translations WHERE id=$1", paid)
 		page := guest.get(t, fmt.Sprintf("%s/chapter/%v?group=%v", slug, tg["chapter_id"], tg["group_id"]), 200)
 		if strings.Contains(page, "id=\"discussion\"") || !strings.Contains(page, "این ترجمه قفل است") {
 			t.Fatal("locked web chapter must show the purchase panel without comments")
@@ -266,7 +308,7 @@ func TestPlatform(t *testing.T) {
 		reader.api(t, "PUT", fmt.Sprintf("translations/%d/position", locked), payload, 403)
 	})
 	t.Run("recent translation follows opening time across delayed uploads", func(t *testing.T) {
-		viewer := device(t, srv, "admin")
+		viewer := device(t, srv, "demo_2")
 		newer := one("SELECT t.id" + variants + " AND n.slug='city-of-last-stars' AND ch.number=3 AND t.coin_price=0 LIMIT 1")
 		ms := time.Now().Add(-time.Hour).Truncate(time.Second).UnixMilli()
 		for i, id := range []int64{free, newer} {
@@ -323,7 +365,7 @@ func TestPlatform(t *testing.T) {
 		draft := Row{"subject": "reconnect", "body": "saved exactly once", "operation": "fc9e1984-62e7-4463-8c28-08cc3ad0c7e2"}
 		first := reader.api(t, "POST", "tickets", draft, 201)
 		again := reader.api(t, "POST", "tickets", draft, 200)
-		if first["id"] != again["id"] || num(q.one("SELECT COUNT(*) AS n FROM ticket_messages WHERE ticket_id=?", first["id"])["n"]) != 1 {
+		if first["id"] != again["id"] || num(q.one("SELECT COUNT(*) AS n FROM ticket_messages WHERE ticket_id=$1", first["id"])["n"]) != 1 {
 			t.Fatal(first, again)
 		}
 		draft["body"] = "different"
@@ -386,7 +428,7 @@ func TestPlatform(t *testing.T) {
 		editor.form(t, path, vals, 303)
 		editor.form(t, path, vals, 409)
 		editor.get(t, path+"/edit", 200)
-		q.exec("UPDATE translations SET scheduled_at='2001-01-01 00:00:00' WHERE id=?", id)
+		q.exec("UPDATE translations SET scheduled_at='2001-01-01 00:00:00' WHERE id=$1", id)
 		n, e := s.PublishDue(ctx)
 		if n != 1 || e != nil {
 			t.Fatalf("publish %d %v", n, e)
@@ -405,7 +447,7 @@ func TestPlatform(t *testing.T) {
 		guest.api(t, "GET", fmt.Sprintf("comments/%v/replies", report["comment_id"]), nil, 404)
 		admin.form(t, "/admin/novels", url.Values{"title": {"Test novel"}, "author": {"Test author"}, "slug": {"test-novel"}, "synopsis": {"Example text"}, "status": {"ongoing"}, "genres[]": {"1", "2"}, "cover": {"2"}}, 303)
 		admin.form(t, "/admin/groups", url.Values{"name": {"Test group"}, "slug": {"test-group"}, "bio": {"Demo group"}, "owner": {"2"}}, 303)
-		group := one("SELECT id FROM `groups` WHERE slug='test-group'")
+		group := one("SELECT id FROM translation_groups WHERE slug='test-group'")
 		novel := one("SELECT id FROM novels WHERE slug='test-novel'")
 		admin.form(t, "/admin/projects", url.Values{"group_id": {str(group)}, "novel_id": {str(novel)}}, 303)
 		editor.get(t, "/workspace/new", 200)
@@ -439,7 +481,7 @@ func TestPlatform(t *testing.T) {
 			t.Fatal("invalid WebP")
 		}
 		other.api(t, "GET", seg, nil, 403)
-		q.exec("UPDATE translations SET version=version+1 WHERE id=?", paid)
+		q.exec("UPDATE translations SET version=version+1 WHERE id=$1", paid)
 		reader.api(t, "GET", seg, nil, 404)
 		var b bytes.Buffer
 		mw := multipart.NewWriter(&b)
@@ -480,7 +522,7 @@ func TestPlatform(t *testing.T) {
 		c.api(t, "POST", "novels/1/rating", Row{"score": 6}, 403)
 		link := func(kind string) string {
 			t.Helper()
-			files, e := filepath.Glob(filepath.Join(cfg.DataDir, "mail", "*.txt"))
+			files, e := filepath.Glob(filepath.Join(s.Config.DataDir, "mail", "*.txt"))
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -536,8 +578,8 @@ func TestPlatform(t *testing.T) {
 		c.api(t, "GET", "account", nil, 401)
 	})
 	t.Run("coin unlock quotes, consent and idempotency", func(t *testing.T) {
-		group := one("SELECT group_id AS id FROM translations WHERE id=?", locked)
-		from := one("SELECT t.id"+variants+" AND n.id=1 AND ch.number=3 AND t.group_id=?", group)
+		group := one("SELECT group_id AS id FROM translations WHERE id=$1", locked)
+		from := one("SELECT t.id"+variants+" AND n.id=1 AND ch.number=3 AND t.group_id=$1", group)
 		path := fmt.Sprintf("translations/%d/unlock", locked)
 		draft := Row{"operation": "409784da-e667-4079-9a25-ccf8e3c29dea", "price": 9, "automatic": true, "from_translation": from}
 		if got := reader.api(t, "POST", path, draft, 200); got["state"] != "price_changed" {
@@ -569,6 +611,9 @@ func TestPlatform(t *testing.T) {
 		reader.api(t, "POST", "groups/1/posts", draft, 403)
 		first := other.api(t, "POST", "groups/1/posts", draft, 200)
 		again := other.api(t, "POST", "groups/1/posts", draft, 200)
+		if err := s.DeliverNotifications(ctx, 20); err != nil {
+			t.Fatal(err)
+		}
 		if first["id"] != again["id"] || !strings.Contains(jsonString(reader.api(t, "GET", "inbox", nil, 200)), "group_post") {
 			t.Fatal(first, again)
 		}
@@ -591,6 +636,9 @@ func TestPlatform(t *testing.T) {
 		draft["operation"] = "dac5e1d4-05b3-4206-99d6-3a4ad32dde2a"
 		draft["title"] = "Muted group post"
 		other.api(t, "POST", "groups/1/posts", draft, 200)
+		if err := s.DeliverNotifications(ctx, 20); err != nil {
+			t.Fatal(err)
+		}
 		if strings.Contains(jsonString(reader.api(t, "GET", "inbox", nil, 200)), str(draft["title"])) {
 			t.Fatal("muted group sent an alert")
 		}
@@ -668,7 +716,7 @@ func TestPlatform(t *testing.T) {
 			t.Fatal("missing login")
 		}
 		reader.api(t, "GET", fmt.Sprintf("translations/%d/content?format=segments", free), nil, 200)
-		if len(q.rows("SELECT id FROM go_read_visits WHERE user_id=? AND translation_id=?", target, free)) == 0 {
+		if len(q.rows("SELECT id FROM read_visits WHERE user_id=$1 AND translation_id=$2", target, free)) == 0 {
 			t.Fatal("missing read visit")
 		}
 		before := num(reader.api(t, "GET", "wallet", nil, 200)["balance"])
@@ -682,7 +730,7 @@ func TestPlatform(t *testing.T) {
 		if balance := num(reader.api(t, "GET", "wallet", nil, 200)["balance"]); balance != before+25 {
 			t.Fatal(balance, before)
 		}
-		if num(q.one("SELECT COUNT(*) AS n FROM audit_logs WHERE action='wallet.credit' AND subject=?", str(target))["n"]) != 1 {
+		if num(q.one("SELECT COUNT(*) AS n FROM audit_logs WHERE action='wallet.credit' AND subject=$1", str(target))["n"]) != 1 {
 			t.Fatal("incorrect credit audit")
 		}
 		if !strings.Contains(admin.get(t, path+"?section=wallet", 200), "Test event credit") || strings.Contains(admin.get(t, path+"?section=topups", 200), "Test event credit") {
@@ -698,13 +746,13 @@ func TestPlatform(t *testing.T) {
 		comic := one("SELECT p.id FROM projects p JOIN novels n ON n.id=p.novel_id WHERE n.slug='mobile-demo-comic'")
 		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"17"}}, 303)
 		admin.form(t, "/admin/chapter-rates", url.Values{"kind": {"comic"}, "coins": {"25"}}, 409)
-		novelProject := one("SELECT p.id FROM projects p LEFT JOIN go_comic_series cs ON cs.novel_id=p.novel_id WHERE cs.novel_id IS NULL ORDER BY p.id LIMIT 1")
+		novelProject := one("SELECT p.id FROM projects p JOIN novels n ON n.id=p.novel_id WHERE n.format='novel' ORDER BY p.id LIMIT 1")
 		for _, f := range []struct{ project, price int64 }{{novelProject, 10}, {comic, 17}} {
 			form := url.Values{"project_id": {str(f.project)}, "number": {"88"}, "title": {"Fixed rate sample"}, "body": {"sample"}, "state": {"published"}, "version": {"0"}, "paid": {"1"}}
 			w := admin.form(t, "/workspace", form, 303)
 			path := strings.TrimSuffix(w.Header().Get("Location"), "/edit")
 			id := strings.TrimPrefix(path, "/workspace/")
-			if price := num(q.one("SELECT coin_price FROM translations WHERE id=?", id)["coin_price"]); price != f.price {
+			if price := num(q.one("SELECT coin_price FROM translations WHERE id=$1", id)["coin_price"]); price != f.price {
 				t.Fatal(price, f.price)
 			}
 			form.Set("version", "1")

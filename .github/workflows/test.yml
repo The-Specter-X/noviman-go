@@ -11,18 +11,19 @@ jobs:
   test:
     runs-on: ubuntu-latest
     services:
-      mariadb:
-        image: mariadb:11.8
+      postgres:
+        image: postgres:17
         env:
-          MARIADB_ROOT_PASSWORD: ci-local
-          MARIADB_DATABASE: noviman_test
-          MARIADB_USER: noviman
-          MARIADB_PASSWORD: ci-local
+          POSTGRES_USER: noviman
+          POSTGRES_PASSWORD: ci-local
+          POSTGRES_DB: noviman_test
         ports:
-          - 3306:3306
+          - 5432:5432
         options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-cmd="pg_isready -U noviman -d noviman_test"
           --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      NOVIMAN_TEST_DSN: postgresql://noviman:ci-local@127.0.0.1:5432/noviman_test?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -35,13 +36,9 @@ jobs:
           gofmt -w cmd internal
           git diff --exit-code -- cmd internal
       - run: go vet ./...
-      - name: SQLite and mobile-width Chrome walkthrough
+      - name: PostgreSQL integration, race detection and mobile-width Chrome
         run: |
           driver="$(command -v chromedriver)"
           NOVIMAN_CHROMEDRIVER="$driver" go test -race -count=1 -v ./...
-      - name: MariaDB integration tests
-        run: go test -race -count=1 -v ./...
-        env:
-          NOVIMAN_TEST_MARIADB_DSN: noviman:ci-local@tcp(127.0.0.1:3306)/noviman_test
       - name: Build standalone binary
         run: CGO_ENABLED=0 go build -trimpath ./cmd/noviman

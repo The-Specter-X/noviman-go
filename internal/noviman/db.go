@@ -3,32 +3,25 @@ package noviman
 import (
 	"context"
 	"database/sql"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-	_ "modernc.org/sqlite"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
-//go:embed migrations/001.sql
-var baseline string
-
-//go:embed migrations/002.sql
-var readerUpdates string
-
-//go:embed migrations/003.sql
-var accountTools string
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 type Config struct {
-	Driver, DSN, DataDir, Origin string
-	Production                   bool
-	TrustedProxies               TrustedProxies
+	MFAKey               []byte
+	DSN, DataDir, Origin string
+	Production           bool
+	TrustedProxies       TrustedProxies
 }
 type Store struct {
 	DB     *sql.DB
@@ -125,11 +118,11 @@ func (q queries) exec(stmt string, args ...any) sql.Result {
 	return v
 }
 func (q queries) insert(stmt string, args ...any) int64 {
-	v, e := q.exec(stmt, args...).LastInsertId()
-	check(e)
-	return v
+	return num(q.one(stmt+" RETURNING id", args...)["id"])
 }
-func (q queries) lockUser(id int64) { q.exec("UPDATE users SET id=id WHERE id=?", id) }
+func (q queries) lockUser(id int64) {
+	q.one("SELECT id FROM users WHERE id=$1 FOR UPDATE", id)
+}
 func str(v any) string {
 	if v == nil {
 		return ""
@@ -138,7 +131,7 @@ func str(v any) string {
 }
 func num(v any) int64 { n, _ := strconv.ParseInt(str(v), 10, 64); return n }
 func flag(v any) bool { return v == true || num(v) != 0 }
-func now() string     { return time.Now().UTC().Format(time.DateTime) }
+func now() time.Time  { return time.Now().UTC() }
 func Open(c Config) (*Store, error) {
 	if c.DataDir == "" {
 		c.DataDir = "var"
@@ -146,109 +139,82 @@ func Open(c Config) (*Store, error) {
 	if e := os.MkdirAll(c.DataDir, 0700); e != nil {
 		return nil, e
 	}
-	if c.Driver == "" {
-		c.Driver = "sqlite"
+	if c.DSN == "" {
+		return nil, errors.New("NOVIMAN_DSN must identify a PostgreSQL database")
 	}
-	dsn := c.DSN
-	switch c.Driver {
-	case "sqlite":
-		if dsn == "" {
-			dsn = filepath.Join(c.DataDir, "noviman.sqlite")
-		}
-		sep := "?"
-		if strings.Contains(dsn, "?") {
-			sep = "&"
-		}
-		dsn += sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_txlock=immediate"
-	case "mysql", "mariadb":
-		c.Driver = "mysql"
-		if dsn == "" {
-			return nil, errors.New("NOVIMAN_DSN is required for MariaDB")
-		}
-		mc, e := mysql.ParseDSN(dsn)
-		if e != nil {
-			return nil, e
-		}
-		mc.ParseTime = false
-		if mc.Params == nil {
-			mc.Params = map[string]string{}
-		}
-		mc.Params["time_zone"] = "'+00:00'"
-		dsn = mc.FormatDSN()
-	default:
-		return nil, errors.New("unknown database driver")
+	cfg, err := pgx.ParseConfig(c.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("PostgreSQL configuration: %w", err)
 	}
-	db, e := sql.Open(c.Driver, dsn)
-	if e != nil {
-		return nil, e
-	}
-	if c.Driver == "sqlite" {
-		db.SetMaxOpenConns(1)
-	} else {
-		db.SetMaxOpenConns(24)
-		db.SetConnMaxLifetime(3 * time.Minute)
-	}
-	if e = db.Ping(); e != nil {
+	cfg.RuntimeParams["timezone"] = "UTC"
+	cfg.RuntimeParams["application_name"] = "noviman"
+	cfg.RuntimeParams["idle_in_transaction_session_timeout"] = "30s"
+	cfg.ConnectTimeout = 5 * time.Second
+	db := stdlib.OpenDB(*cfg)
+	db.SetMaxOpenConns(24)
+	db.SetMaxIdleConns(6)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	if err := db.Ping(); err != nil {
 		db.Close()
-		return nil, e
+		return nil, err
 	}
 	return &Store{db, c}, nil
 }
+
+// The lock is released on both commit and rollback. DDL and its version marker
+// are atomic, even when several instances start during a rolling deployment.
 func (s *Store) Migrate(ctx context.Context) (err error) {
 	defer commandError(&err)
-	conn, e := s.DB.Conn(ctx)
-	check(e)
-	defer conn.Close()
-	q := queries{ctx, conn}
-	var tx *sql.Tx
-	if s.Config.Driver == "mysql" {
-		r := q.one("SELECT GET_LOCK('noviman_go_migrate',30) AS locked")
-		require(flag(r["locked"]), 503, "migration lock busy")
-		defer q.exec("SELECT RELEASE_LOCK('noviman_go_migrate')")
-	} else {
-		tx, e = conn.BeginTx(ctx, nil)
+	s.transaction(ctx, func(q queries) {
+		q.exec("SELECT pg_advisory_xact_lock(779110821)")
+		q.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+		files, e := migrations.ReadDir("migrations")
 		check(e)
-		defer tx.Rollback()
-		q.q = tx
-	}
-	q.exec("CREATE TABLE IF NOT EXISTS go_migrations (version INTEGER PRIMARY KEY)")
-	pk, fk := "INTEGER PRIMARY KEY", "INTEGER"
-	if s.Config.Driver == "mysql" {
-		pk, fk = "BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT", "BIGINT UNSIGNED"
-	}
-	dialect := strings.NewReplacer("@PK", pk, "@FK", fk, "@TIMES", "created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP")
-	for index, source := range []string{baseline, readerUpdates, accountTools} {
-		version := index + 1
-		if q.find("SELECT version FROM go_migrations WHERE version=?", version) != nil {
-			continue
-		}
-		for _, stmt := range strings.Split(dialect.Replace(source), ";") {
-			if strings.TrimSpace(stmt) != "" {
-				q.exec(stmt)
+		for _, file := range files {
+			if q.find("SELECT 1 FROM schema_migrations WHERE name=$1", file.Name()) != nil {
+				continue
 			}
-		}
-		// MariaDB commits DDL implicitly. Record the completed version and its seed data together.
-		if s.Config.Driver == "mysql" {
-			tx, e = conn.BeginTx(ctx, nil)
+			source, e := migrations.ReadFile("migrations/" + file.Name())
 			check(e)
-			defer tx.Rollback()
-			q.q = tx
+			q.exec(string(source))
+			if file.Name() == "001.sql" {
+				seedDefaults(q)
+			}
+			q.exec("INSERT INTO schema_migrations(name) VALUES ($1)", file.Name())
 		}
-		if version == 1 {
-			q.rows("SELECT mobile_anchor,mobile_version FROM reading_progress LIMIT 0")
-			seedDefaults(q)
-		}
-		if version == 3 {
-			adoptPublishedPrices(q)
-		}
-		q.exec("INSERT INTO go_migrations(version) VALUES(?)", version)
-		if s.Config.Driver == "mysql" {
-			check(tx.Commit())
-			q.q = conn
-		}
+	})
+	return nil
+}
+
+// Serving and background workers never need CREATE, ALTER or DROP privileges.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
 	}
-	if s.Config.Driver != "mysql" {
-		check(tx.Commit())
+	rows, err := s.DB.QueryContext(ctx, "SELECT name FROM schema_migrations ORDER BY name")
+	if err != nil {
+		return fmt.Errorf("check PostgreSQL schema (run noviman migrate): %w", err)
+	}
+	defer rows.Close()
+	mismatch := errors.New("database schema does not match the binary, check the deployment and run noviman migrate")
+	i := 0
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if i >= len(files) || files[i].Name() != name {
+			return mismatch
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if i != len(files) {
+		return mismatch
 	}
 	return nil
 }

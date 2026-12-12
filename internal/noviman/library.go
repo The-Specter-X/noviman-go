@@ -9,7 +9,7 @@ import (
 )
 
 func (c *call) writeBookmark(n any, input Row) Row {
-	r := c.find("SELECT id,active,group_id FROM bookmarks WHERE user_id=? AND novel_id=?", c.uid, n)
+	r := c.find("SELECT id,active,group_id FROM bookmarks WHERE user_id=$1 AND novel_id=$2", c.uid, n)
 	active := flag(r["active"])
 	group := r["group_id"]
 	if v, ok := input["active"]; ok {
@@ -19,23 +19,23 @@ func (c *call) writeBookmark(n any, input Row) Row {
 		group = nil
 		if v != nil && str(v) != "" {
 			id := integer(v, "group_id", 1, 1<<60)
-			require(c.find("SELECT id FROM projects WHERE novel_id=? AND group_id=?", n, id) != nil, 422, "group_id")
+			require(c.find("SELECT id FROM projects WHERE novel_id=$1 AND group_id=$2", n, id) != nil, 422, "group_id")
 			group = id
 		}
 	}
 	if r == nil {
-		c.exec("INSERT INTO bookmarks(user_id,novel_id,active,group_id,created_at,updated_at) VALUES(?,?,?,?,?,?)", c.uid, n, active, group, now(), now())
+		c.exec("INSERT INTO bookmarks(user_id,novel_id,active,group_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6)", c.uid, n, active, group, now(), now())
 	} else {
-		c.exec("UPDATE bookmarks SET active=?,group_id=?,updated_at=? WHERE id=?", active, group, now(), r["id"])
+		c.exec("UPDATE bookmarks SET active=$1,group_id=$2,updated_at=$3 WHERE id=$4", active, group, now(), r["id"])
 	}
 	return Row{"active": active, "group_id": group}
 }
 func bookmark(c *call) any {
 	n := c.id()
-	c.one("SELECT id FROM novels WHERE id=? AND published_at<=CURRENT_TIMESTAMP", n)
+	c.one("SELECT id FROM published_novels WHERE id=$1", n)
 	if c.r.Method == "GET" {
-		b := c.find("SELECT active,group_id FROM bookmarks WHERE user_id=? AND novel_id=?", c.uid, n)
-		last := c.find("SELECT t.id,p.opened_at,p.mobile_anchor FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.user_id=? AND ch.novel_id=? AND "+published+" AND p.opened_at IS NOT NULL ORDER BY p.opened_at DESC,CAST(COALESCE(JSON_EXTRACT(p.mobile_anchor,'$.opened_ms'),0) AS DECIMAL(18,0)) DESC,p.id DESC LIMIT 1", c.uid, n)
+		b := c.find("SELECT active,group_id FROM bookmarks WHERE user_id=$1 AND novel_id=$2", c.uid, n)
+		last := c.find("SELECT t.id,p.opened_at,p.anchor FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.user_id=$1 AND ch.novel_id=$2 AND "+published+" AND p.opened_at IS NOT NULL ORDER BY p.opened_at DESC,COALESCE((p.anchor->>'opened_ms')::bigint,0) DESC,p.id DESC LIMIT 1", c.uid, n)
 		return Row{"active": flag(b["active"]), "group_id": b["group_id"], "last_translation": last["id"], "last_opened_ms": openedMillis(last)}
 	}
 	var out Row
@@ -44,25 +44,25 @@ func bookmark(c *call) any {
 }
 func follow(c *call) any {
 	g := c.id()
-	c.one("SELECT id FROM `groups` WHERE id=?", g)
+	c.one("SELECT id FROM translation_groups WHERE id=$1", g)
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		r := c.find("SELECT id FROM follows WHERE user_id=? AND group_id=?", c.uid, g)
+		r := c.find("SELECT id FROM follows WHERE user_id=$1 AND group_id=$2", c.uid, g)
 		active := r == nil
 		if c.api {
 			active = c.boolean("active")
 		}
 		if active && r == nil {
-			c.exec("INSERT INTO follows(user_id,group_id,created_at,updated_at) VALUES(?,?,?,?)", c.uid, g, now(), now())
+			c.exec("INSERT INTO follows(user_id,group_id,created_at,updated_at) VALUES($1,$2,$3,$4)", c.uid, g, now(), now())
 		} else if !active && r != nil {
-			c.exec("DELETE FROM follows WHERE id=?", r["id"])
+			c.exec("DELETE FROM follows WHERE id=$1", r["id"])
 		}
 	})
 	return nil
 }
 func snapshot(p Row) Row {
-	r := Row{"base": num(p["mobile_version"]), "revision": 0, "paragraph": nil, "column": nil, "offset": 0, "fraction": float64(num(p["percent"])) / 100, "furthest": num(p["percent"]), "complete": p["completed_at"] != nil}
-	for k, v := range jsonMap(p["mobile_anchor"]) {
+	r := Row{"base": num(p["anchor_version"]), "revision": 0, "paragraph": nil, "column": nil, "offset": 0, "fraction": float64(num(p["percent"])) / 100, "furthest": num(p["percent"]), "complete": p["completed_at"] != nil}
+	for k, v := range jsonMap(p["anchor"]) {
 		r[k] = v
 	}
 	return r
@@ -71,7 +71,7 @@ func snapshot(p Row) Row {
 // Old clients and web progress have only a whole-second timestamp.
 func openedMillis(p Row) int64 {
 	stamp, _ := time.Parse(time.DateTime, str(p["opened_at"]))
-	ms := num(jsonMap(p["mobile_anchor"])["opened_ms"])
+	ms := num(jsonMap(p["anchor"])["opened_ms"])
 	if !stamp.IsZero() {
 		ms = max(ms, stamp.UnixMilli())
 	}
@@ -85,14 +85,14 @@ func position(c *call) any {
 			c.lockUser(c.uid)
 		}
 		c.admission(id)
-		sql := "SELECT id,percent,completed_at,opened_at,mobile_version,mobile_anchor FROM reading_progress WHERE user_id=? AND translation_id=?"
+		sql := "SELECT id,percent,completed_at,opened_at,anchor_version,anchor FROM reading_progress WHERE user_id=$1 AND translation_id=$2"
 		p := c.find(sql, c.uid, id)
 		if c.r.Method == "GET" {
 			out = snapshot(p)
 			return
 		}
 		if p == nil {
-			c.exec("INSERT INTO reading_progress(user_id,translation_id,created_at,updated_at) VALUES(?,?,?,?)", c.uid, id, now(), now())
+			c.exec("INSERT INTO reading_progress(user_id,translation_id,created_at,updated_at) VALUES($1,$2,$3,$4)", c.uid, id, now(), now())
 			p = c.one(sql, c.uid, id)
 		}
 		key := "percent"
@@ -110,7 +110,7 @@ func position(c *call) any {
 		if complete && completed == nil {
 			completed = now()
 		}
-		c.exec("UPDATE reading_progress SET percent=?,completed_at=?,updated_at=? WHERE id=?", high, completed, now(), p["id"])
+		c.exec("UPDATE reading_progress SET percent=$1,completed_at=$2,updated_at=$3 WHERE id=$4", high, completed, now(), p["id"])
 		if c.api {
 			base := c.int("base", 0, math.MaxInt32)
 			revision := c.int("revision", 1, math.MaxInt32)
@@ -127,46 +127,47 @@ func position(c *call) any {
 				ms = min(ms, c.int("opened_ms", 1, 1<<53))
 			}
 			ms = max(ms, openedMillis(p))
-			stamp := time.UnixMilli(ms).UTC().Format(time.DateTime)
-			if base == num(p["mobile_version"]) {
+			stamp := time.UnixMilli(ms).UTC()
+			if base == num(p["anchor_version"]) {
 				anchor["opened_ms"] = ms
-				c.exec("UPDATE reading_progress SET mobile_version=mobile_version+1,mobile_anchor=?,opened_at=? WHERE id=?", jsonString(anchor), stamp, p["id"])
+				c.exec("UPDATE reading_progress SET anchor_version=anchor_version+1,anchor=$1,opened_at=$2 WHERE id=$3", jsonString(anchor), stamp, p["id"])
 			} else {
-				current := jsonMap(p["mobile_anchor"])
+				current := jsonMap(p["anchor"])
 				current["opened_ms"] = ms
-				c.exec("UPDATE reading_progress SET mobile_anchor=?,opened_at=? WHERE id=?", jsonString(current), stamp, p["id"])
+				c.exec("UPDATE reading_progress SET anchor=$1,opened_at=$2 WHERE id=$3", jsonString(current), stamp, p["id"])
 				c.status = 409
 			}
 		} else {
-			c.exec("UPDATE reading_progress SET opened_at=? WHERE id=?", now(), p["id"])
+			c.exec("UPDATE reading_progress SET opened_at=$1 WHERE id=$2", now(), p["id"])
 		}
 		out = snapshot(c.one(sql, c.uid, id))
 	})
 	return out
 }
 func (c *call) balance() int64 {
-	return num(c.one("SELECT COALESCE(SUM(coins),0) AS balance FROM wallet_entries WHERE user_id=?", c.uid)["balance"])
+	return num(c.one("SELECT COALESCE(SUM(coins),0) AS balance FROM wallet_entries WHERE user_id=$1", c.uid)["balance"])
 }
 func wallet(c *call) any {
-	p := c.page("SELECT id,coins,description,created_at FROM wallet_entries WHERE user_id=? ORDER BY id DESC", []any{c.uid}, 24)
+	p := c.page("SELECT id,coins,description,created_at FROM wallet_entries WHERE user_id=$1 ORDER BY id DESC", []any{c.uid}, 24)
 	p["balance"] = c.balance()
 	p["mode"] = "disabled"
 	p["coin_unlocks"] = true
 	p["packages"] = c.rows("SELECT id,name,coins,0 AS rials FROM coin_packages ORDER BY coins")
-	p["orders"] = c.rows("SELECT id,kind,state,coins,created_at FROM mobile_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 20", c.uid)
+	p["orders"] = c.rows("SELECT id,kind,state,coins,created_at FROM orders WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", c.uid)
 	return p
 }
 func disabled(c *call) any {
 	panic(failure{503, "خرید در نسخهٔ پیش‌نمایش غیرفعال است"})
 }
 func order(c *call) any {
-	return c.one("SELECT id,state,coins,kind FROM mobile_orders WHERE id=? AND user_id=?", c.r.PathValue("order"), c.uid)
+	if _, err := uuid.Parse(c.r.PathValue("order")); err != nil {
+		panic(failure{404, "سفارش یافت نشد"})
+	}
+	return c.one("SELECT id,state,coins,kind FROM orders WHERE id=$1 AND user_id=$2", c.r.PathValue("order"), c.uid)
 }
 
-const userModel = "App\\Models\\User"
-
 func inbox(c *call) any {
-	p := c.page("SELECT id,data,created_at FROM notifications WHERE notifiable_type=? AND notifiable_id=? AND read_at IS NULL ORDER BY created_at DESC,id", []any{userModel, c.uid}, 24)
+	p := c.page("SELECT id,data,created_at FROM notifications WHERE user_id=$1 AND read_at IS NULL AND (data->>'novel_id' IS NULL OR EXISTS(SELECT 1 FROM published_novels n WHERE n.id=(data->>'novel_id')::bigint)) ORDER BY created_at DESC,id", []any{c.uid}, 24)
 	for _, r := range p["data"].([]Row) {
 		data := jsonMap(r["data"])
 		r["title"] = data["title"]
@@ -181,13 +182,15 @@ func inbox(c *call) any {
 	return p
 }
 func dismiss(c *call) any {
-	sql := "UPDATE notifications SET read_at=? WHERE notifiable_type=? AND notifiable_id=?"
-	args := []any{now(), userModel, c.uid}
+	sql := "UPDATE notifications SET read_at=$1 WHERE user_id=$2"
+	args := []any{now(), c.uid}
 	if id := c.r.PathValue("item"); id != "all" {
+		_, err := uuid.Parse(id)
+		require(err == nil, 404, "اعلان یافت نشد")
 		if !c.api {
-			c.one("SELECT id FROM notifications WHERE id=? AND notifiable_type=? AND notifiable_id=?", id, userModel, c.uid)
+			c.one("SELECT id FROM notifications WHERE id=$1 AND user_id=$2", id, c.uid)
 		}
-		sql += " AND id=?"
+		sql += " AND id=$3"
 		args = append(args, id)
 	}
 	c.exec(sql, args...)
@@ -197,20 +200,17 @@ func notify(q queries, uid any, key, title, url string) {
 	notifyEvent(q, uid, key, Row{"title": title, "url": url})
 }
 func notifyEvent(q queries, uid any, key string, data Row) {
-	if q.find("SELECT id FROM notifications WHERE notifiable_id=? AND event_key=?", uid, key) != nil {
-		return
-	}
-	q.exec("INSERT INTO notifications(id,type,notifiable_type,notifiable_id,data,event_key,created_at,updated_at) VALUES(?,'noviman',?,?,?,?,?,?)", uuid.NewString(), userModel, uid, jsonString(data), key, now(), now())
+	q.exec("INSERT INTO notifications(id,user_id,data,event_key) VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(user_id,event_key) DO NOTHING", uid, jsonString(data), key)
 }
 func webBookmark(c *call) any {
 	n := c.webNovel()
 	if c.uid == 0 {
-		c.exec("UPDATE go_sessions SET bookmark=?,bookmark_until=? WHERE digest=?", n["id"], time.Now().Add(15*time.Minute).Unix(), c.session["digest"])
+		c.exec("UPDATE sessions SET bookmark=$1,bookmark_until=$2 WHERE digest=$3", n["id"], time.Now().Add(15*time.Minute), c.session["digest"])
 		return redirect("/login")
 	}
 	c.atomic(func() {
 		c.lockUser(c.uid)
-		r := c.find("SELECT active FROM bookmarks WHERE user_id=? AND novel_id=?", c.uid, n["id"])
+		r := c.find("SELECT active FROM bookmarks WHERE user_id=$1 AND novel_id=$2", c.uid, n["id"])
 		c.writeBookmark(n["id"], Row{"active": !flag(r["active"])})
 	})
 	return redirect(novelURL(n))
@@ -219,16 +219,16 @@ func webBookmark(c *call) any {
 var ticketStates = map[string]string{"open": "باز", "closed": "بسته", "awaiting_reply": "منتظر پاسخ شما", "in_progress": "در حال بررسی"}
 
 func tickets(c *call) any {
-	scope := " WHERE user_id=?"
+	scope := " WHERE user_id=$1"
 	args := []any{c.uid}
-	admin := !c.api && c.user["role"] == "admin"
+	admin := c.can("tickets")
 	if admin {
 		scope = " WHERE 1=1"
 		args = nil
 	}
 	var t Row
 	if c.r.PathValue("id") != "" {
-		t = c.one("SELECT id,user_id,reference,subject,status FROM tickets"+scope+" AND id=?", append(args, c.id())...)
+		t = c.one("SELECT id,user_id,reference,subject,status FROM tickets"+scope+" AND id="+bind(&args, c.id()), args...)
 	}
 	if c.r.Method == "GET" {
 		if t == nil {
@@ -242,10 +242,13 @@ func tickets(c *call) any {
 		if c.api && c.r.URL.Query().Get("order") == "newest" {
 			order = "DESC"
 		}
-		p := c.page("SELECT u.username AS author,m.body FROM ticket_messages m JOIN users u ON u.id=m.user_id WHERE ticket_id=? ORDER BY m.id "+order, []any{c.id()}, 30)
+		p := c.page("SELECT u.username AS author,m.body FROM ticket_messages m JOIN users u ON u.id=m.user_id WHERE ticket_id=$1 ORDER BY m.id "+order, []any{c.id()}, 30)
 		if c.api {
 			delete(t, "user_id")
-			t["status"] = ticketStates[str(t["status"])]
+		}
+		t["status"] = ticketStates[str(t["status"])]
+		if admin && c.uid != num(t["user_id"]) {
+			audit(c.queries, c.uid, "ticket.view", c.id(), nil)
 		}
 		p["ticket"] = t
 		return p
@@ -264,26 +267,27 @@ func tickets(c *call) any {
 				// The same account can safely retry after a lost response.
 				c.lockUser(c.uid)
 				ref = "NV-" + digest(fmt.Sprintf("%d/%s", c.uid, key))[:17]
-				if old := c.find("SELECT id,subject FROM tickets WHERE user_id=? AND reference=?", c.uid, ref); old != nil {
+				if old := c.find("SELECT id,subject FROM tickets WHERE user_id=$1 AND reference=$2", c.uid, ref); old != nil {
 					id = num(old["id"])
-					first := c.one("SELECT body FROM ticket_messages WHERE ticket_id=? ORDER BY id LIMIT 1", id)
+					first := c.one("SELECT body FROM ticket_messages WHERE ticket_id=$1 ORDER BY id LIMIT 1", id)
 					require(old["subject"] == subject && first["body"] == body, 409, "درخواست قبلاً با اطلاعات دیگری ثبت شده است")
 					replayed = true
 					return
 				}
 			}
-			id = c.insert("INSERT INTO tickets(reference,subject,user_id,created_at,updated_at) VALUES(?,?,?,?,?)", ref, subject, c.uid, now(), now())
+			id = c.insert("INSERT INTO tickets(reference,subject,user_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5)", ref, subject, c.uid, now(), now())
 		} else {
 			id = c.id()
 			ref = str(t["reference"])
 		}
-		msg := c.insert("INSERT INTO ticket_messages(ticket_id,user_id,body,created_at,updated_at) VALUES(?,?,?,?,?)", id, c.uid, body, now(), now())
+		msg := c.insert("INSERT INTO ticket_messages(ticket_id,user_id,body,created_at,updated_at) VALUES($1,$2,$3,$4,$5)", id, c.uid, body, now(), now())
 		if t == nil {
 			return
 		}
 		state := "in_progress"
 		if admin {
 			state = "awaiting_reply"
+			audit(c.queries, c.uid, "ticket.reply", id, Row{"message": msg})
 			if str(c.form["status"]) != "" {
 				state = c.choice("status", "open", "closed", "awaiting_reply", "in_progress")
 			}
@@ -291,13 +295,13 @@ func tickets(c *call) any {
 				notify(c.queries, t["user_id"], fmt.Sprintf("ticket:%d:%d", id, msg), "پاسخ پشتیبانی: "+str(t["subject"]), "/tickets/"+ref)
 			}
 		}
-		c.exec("UPDATE tickets SET status=?,updated_at=? WHERE id=?", state, now(), id)
+		c.exec("UPDATE tickets SET status=$1,updated_at=$2 WHERE id=$3", state, now(), id)
 	})
 	if !c.api {
 		return redirect("/tickets/" + ref)
 	}
 	if t == nil && (c.r.Header.Get("Prefer") == "return=representation" || c.form["operation"] != nil) {
-		row := c.one("SELECT id,reference,subject,status FROM tickets WHERE id=? AND user_id=?", id, c.uid)
+		row := c.one("SELECT id,reference,subject,status FROM tickets WHERE id=$1 AND user_id=$2", id, c.uid)
 		row["status"] = ticketStates[str(row["status"])]
 		if !replayed {
 			c.status = 201

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -28,7 +29,7 @@ func run() error {
 		cmd = os.Args[1]
 	}
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {
-		fmt.Println("noviman [serve | migrate | seed-demo | demo-comic | publish-due | import-comic TRANSLATION_ID DIRECTORY]")
+		fmt.Println("noviman [serve | make-admin USERNAME | rotate-staff-key USERNAME | migrate | seed-demo | demo-comic | publish-due | import-comic TRANSLATION_ID DIRECTORY]")
 		return nil
 	}
 	listen := env("NOVIMAN_LISTEN", "127.0.0.1:8000")
@@ -42,8 +43,12 @@ func run() error {
 	if e != nil {
 		return fmt.Errorf("NOVIMAN_TRUSTED_PROXIES: %w", e)
 	}
+	key, err := hex.DecodeString(os.Getenv("NOVIMAN_MFA_KEY"))
+	if err != nil || len(key) != 0 && len(key) != 32 {
+		return errors.New("NOVIMAN_MFA_KEY must be 32 bytes in hex")
+	}
 	s, e := noviman.Open(noviman.Config{
-		Driver:         os.Getenv("NOVIMAN_DB"),
+		MFAKey:         key,
 		DSN:            os.Getenv("NOVIMAN_DSN"),
 		DataDir:        env("NOVIMAN_DATA", "var"),
 		Origin:         origin,
@@ -56,12 +61,32 @@ func run() error {
 	defer s.DB.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if e = s.Migrate(ctx); e != nil {
+	if cmd == "migrate" {
+		return s.Migrate(ctx)
+	}
+	if e = s.CheckSchema(ctx); e != nil {
 		return e
 	}
+	if cmd == "serve" && prod && len(key) != 32 {
+		return errors.New("configure a persistent NOVIMAN_MFA_KEY before starting production")
+	}
 	switch cmd {
-	case "migrate":
-		return nil
+	case "make-admin", "rotate-staff-key":
+		if len(os.Args) != 3 {
+			return fmt.Errorf("usage: noviman %s USERNAME", cmd)
+		}
+		if cmd == "make-admin" {
+			return s.MakeAdmin(ctx, os.Args[2])
+		}
+		terminal, err := os.Stdout.Stat()
+		if err != nil || terminal.Mode()&os.ModeCharDevice == 0 {
+			return errors.New("use an interactive terminal for factor rotation")
+		}
+		key, err := s.RotateStaffKey(ctx, os.Args[2])
+		if err == nil {
+			fmt.Println("Authenticator setup key (shown once):", key)
+		}
+		return err
 	case "seed-demo":
 		return s.SeedDemo(ctx)
 	case "demo-comic":
@@ -94,18 +119,24 @@ func serve(ctx context.Context, s *noviman.Store, addr string) error {
 	defer func() { stop(); <-done }()
 	go func() {
 		defer close(done)
+		delivery := time.NewTicker(3 * time.Second)
+		defer delivery.Stop()
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
 			select {
 			case <-workerCtx.Done():
 				return
+			case <-delivery.C:
+				if err := s.DeliverNotifications(workerCtx, 8); err != nil {
+					log.Printf("notification delivery: %v", err)
+				}
 			case <-tick.C:
 				if _, e := s.PublishDue(workerCtx); e != nil {
 					log.Printf("scheduled publishing: %v", e)
 				}
-				for _, table := range []string{"go_sessions", "go_mail_links"} {
-					if _, e := s.DB.ExecContext(workerCtx, "DELETE FROM "+table+" WHERE expires<=?", time.Now().Unix()); e != nil {
+				for _, table := range []string{"sessions", "mail_links"} {
+					if _, e := s.DB.ExecContext(workerCtx, "DELETE FROM "+table+" WHERE expires<=now()"); e != nil {
 						log.Print(e)
 					}
 				}
