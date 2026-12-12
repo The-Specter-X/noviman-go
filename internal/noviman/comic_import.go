@@ -9,11 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/image/webp"
-	"golang.org/x/text/collate"
-	"golang.org/x/text/language"
 )
 
 const maxPanels = 2000
@@ -67,6 +66,26 @@ func stagePanel(src, dst string) (panelSize, error) {
 	return p, copyWebP(dst, f, st.Size())
 }
 
+var panelDigits = regexp.MustCompile("[0-9]+")
+
+// Compare each digit run by significant length then value, including page
+// zero. Fixed-width lengths cover any filename without parsing it as an int.
+func panelOrderKey(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r >= '۰' && r <= '۹':
+			return '0' + (r - '۰')
+		case r >= '٠' && r <= '٩':
+			return '0' + (r - '٠')
+		}
+		return r
+	}, strings.ToLower(name))
+	return panelDigits.ReplaceAllStringFunc(name, func(n string) string {
+		n = strings.TrimLeft(n, "0")
+		return fmt.Sprintf("%04d%s", len(n), n)
+	})
+}
+
 func stageComic(input, output string) (comicManifest, error) {
 	m := comicManifest{Folder: "comics/" + token()[:32]}
 	entries, err := os.ReadDir(input)
@@ -86,7 +105,13 @@ func stageComic(input, output string) (comicManifest, error) {
 	if len(names) == 0 || len(names) > maxPanels {
 		return m, fmt.Errorf("expected 1 to %d WebP panels", maxPanels)
 	}
-	collate.New(language.Und, collate.Numeric).SortStrings(names)
+	keys := make(map[string]string, len(names))
+	for _, name := range names {
+		keys[name] = panelOrderKey(name)
+	}
+	slices.SortStableFunc(names, func(a, b string) int {
+		return strings.Compare(keys[a], keys[b])
+	})
 	root := filepath.Join(output, "comics")
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return m, err

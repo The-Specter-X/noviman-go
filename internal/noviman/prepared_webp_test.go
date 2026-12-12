@@ -59,3 +59,22 @@ func TestPreparedComic(t *testing.T) {
 		t.Fatal("invalid import changed published panels")
 	}
 }
+
+func TestPanelFileOrder(t *testing.T) {
+	src := t.TempDir()
+	ordered := []string{"0.webp", "01.webp", "2.webp", "10.webp", "page۰-000.webp", "page۰-۱.webp", "page0-٠٢.webp", "page0-10.webp", "page1-0.webp"}
+	for i, name := range ordered {
+		if err := saveWebP(filepath.Join(src, name), image.NewRGBA(image.Rect(0, 0, i+1, 60))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := stageComic(src, t.TempDir())
+	if err != nil || len(m.Panels) != len(ordered) {
+		t.Fatal("staging ordered panels", err)
+	}
+	for i, p := range m.Panels {
+		if p.Width != i+1 {
+			t.Fatalf("panel %d: wanted %s, got width %d", i, ordered[i], p.Width)
+		}
+	}
+}
