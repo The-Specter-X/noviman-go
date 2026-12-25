@@ -4,7 +4,7 @@ if (reader) {
   const theme = document.querySelector("#theme");
   const size = document.querySelector("#size");
   const signedIn = reader.dataset.auth === "1";
-  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content;
   const post = (path, data) => fetch(path, {
     method: "POST", credentials: "same-origin", keepalive: true,
     headers: {"Content-Type": "application/json", "Accept": "application/json", "X-CSRF-TOKEN": csrf},

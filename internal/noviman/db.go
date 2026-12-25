@@ -78,14 +78,14 @@ func (q queries) rows(stmt string, args ...any) []Row {
 	cols, e := rs.Columns()
 	check(e)
 	result := []Row{}
+	vals := make([]any, len(cols))
+	dest := make([]any, len(cols))
+	for i := range cols {
+		dest[i] = &vals[i]
+	}
 	for rs.Next() {
-		vals := make([]any, len(cols))
-		dest := make([]any, len(cols))
-		for i := range cols {
-			dest[i] = &vals[i]
-		}
 		check(rs.Scan(dest...))
-		row := Row{}
+		row := make(Row, len(cols))
 		for i, k := range cols {
 			v := vals[i]
 			switch x := v.(type) {
@@ -130,7 +130,18 @@ func str(v any) string {
 	}
 	return fmt.Sprint(v)
 }
-func num(v any) int64 { n, _ := strconv.ParseInt(str(v), 10, 64); return n }
+func num(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case nil:
+		return 0
+	}
+	n, _ := strconv.ParseInt(str(v), 10, 64)
+	return n
+}
 func flag(v any) bool { return v == true || num(v) != 0 }
 func now() time.Time  { return time.Now().UTC() }
 func Open(c Config) (*Store, error) {

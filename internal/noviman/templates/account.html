@@ -10,7 +10,14 @@
 {{if .isStaff}}<section class="box"><h2>میز کار</h2><div class="links">{{if .canComments}}<a href="/staff/comments">مدیریت دیدگاه‌ها</a>{{end}}{{if .canSeries}}<a href="/staff/series">مدیریت آثار</a>{{end}}{{if .canTickets}}<a href="/tickets">پاسخ به تیکت‌ها</a>{{end}}</div></section>
 {{else if .setupEnabled}}{{if .mfaReady}}<p>ورود دومرحله‌ای کارکنان آماده است.</p>{{else}}<details><summary>راه‌اندازی ورود دومرحله‌ای کارکنان</summary>
 <form class="box" action="/account/staff-setup" method="post">{{template "csrf" .}}<input type="hidden" name="action" value="begin"><label>رمز فعلی<input type="password" name="current_password" required autocomplete="current-password"></label><button>راه‌اندازی رمزساز با کد QR</button></form></details>{{end}}{{end}}
-{{range $action,$label:=dict "phone" "شمارهٔ تلفن" "email" "ایمیل" "password" "رمز عبور"}}<details><summary>تغییر {{$label}}</summary><form method="post" class="box">{{template "csrf" $}}<input type="hidden" name="action" value="{{$action}}"><label>رمز عبور فعلی<input required type="password" name="current_password" autocomplete="current-password"></label>{{if eqs $action "password"}}{{template "newPass" $}}{{else if eqs $action "email"}}<label>ایمیل جدید برای ورود<input name="email" type="email" required></label>{{else}}<label>تلفن<input name="phone" type="tel" dir="ltr" value="{{$.phone}}" placeholder="+98…"></label>{{end}}<button>ذخیره</button></form></details>{{end}}<form method="post" action="/logout">{{template "csrf" .}}<button>خروج</button></form>
+{{range $action,$label:=dict "phone" "شمارهٔ تلفن" "email" "ایمیل" "password" "رمز عبور"}}<details><summary>تغییر {{$label}}</summary><form method="post" class="box">{{template "csrf" $}}<input type="hidden" name="action" value="{{$action}}"><label>رمز عبور فعلی<input required type="password" name="current_password" autocomplete="current-password"></label>{{if eqs $action "password"}}{{template "newPass" $}}{{else if eqs $action "email"}}<label>ایمیل جدید برای ورود<input name="email" type="email" required></label>{{else}}<label>تلفن<input name="phone" type="tel" dir="ltr" value="{{$.phone}}" placeholder="+98…"></label>{{end}}<button>ذخیره</button></form></details>{{end}}{{if eq (.query.Get "revoked") "1"}}<p role="status">نشست‌های دیگر بسته شدند.</p>{{end}}
+<details><summary>خروج از دستگاه‌های دیگر</summary>
+<form method="post" class="box" action="/account">{{template "csrf" .}}
+<p>فقط همین نشست فعال می‌ماند. برای استفاده از برنامه و مرورگرهای دیگر دوباره وارد شوید.</p>
+<input type="hidden" name="action" value="revoke_others">
+<label>رمز فعلی<input type="password" name="current_password" required autocomplete="current-password"></label>
+<button>خروج از دستگاه‌های دیگر</button></form></details>
+<form method="post" action="/logout">{{template "csrf" .}}<button>خروج</button></form>
 {{else if eq .view "removedHistory"}}<h1>سابقهٔ آثار حذف‌شده</h1><a href="/account">حساب کاربری</a>
 {{range .data}}<article class="box"><h2>{{.novel_title}} · فصل {{.number}} · {{.team}}</h2>
 {{if .purchased}}<p>خرید · {{.purchased}}</p>{{end}}

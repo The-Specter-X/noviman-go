@@ -124,6 +124,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
 	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	w.Header().Set("X-Frame-Options", "DENY")
 	s.mux.ServeHTTP(w, r)
 }
 func (s *Server) rate(key string, max int) {
@@ -157,9 +159,16 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 				} else if e, ok := v.(error); ok && duplicate(e) {
 					code, msg = 409, "این مقدار قبلاً ثبت شده است"
 				} else {
-					log.Printf("%s: %v", name, v)
+					// PostgreSQL errors may carry private values and the request
+					// may contain signed paths. Log only the route and error class.
+					var pg *pgconn.PgError
+					if e, ok := v.(error); ok && errors.As(e, &pg) {
+						log.Printf("%s: postgres %s", name, pg.Code)
+					} else {
+						log.Printf("%s: internal error (%T)", name, v)
+					}
 				}
-				if code == 429 {
+				if code == 429 || code == 503 {
 					w.Header().Set("Retry-After", "60")
 				}
 				if c.api {
@@ -197,7 +206,7 @@ func (s *Server) route(pattern, name, access string, limit int, fn endpoint) {
 				if v == "" {
 					v = r.Header.Get("X-CSRF-TOKEN")
 				}
-				require(v != "" && subtle.ConstantTimeCompare([]byte(v), []byte(str(c.session["csrf"]))) == 1, 403, "فرم منقضی شده است")
+				require(c.session != nil && v != "" && subtle.ConstantTimeCompare([]byte(v), []byte(str(c.session["csrf"]))) == 1, 403, "فرم منقضی شده است")
 			}
 		}
 		out := fn(c)
@@ -344,7 +353,7 @@ func (c *call) loadSession() {
 		raw = cookie.Value
 	}
 	if len(raw) == 64 {
-		row := c.find(`SELECT s.digest,s.csrf,s.mfa_verified,u.id,username,email,u.role,phone,preferences,
+		row := c.find(`SELECT s.digest,s.csrf,s.mfa_verified,u.id,u.account_key::text AS account_key,username,email,u.role,phone,preferences,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='comments') AS comments,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='series') AS series,
             EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id AND role='tickets') AS tickets,
@@ -363,7 +372,8 @@ func (c *call) loadSession() {
 		if c.api {
 			panic(failure{401, "نشست نامعتبر"})
 		}
-		c.newSession(nil, "web", 1)
+		// Read-only guest pages and media never need to create a DB session.
+		// A browser POST without an existing session fails CSRF validation.
 		return
 	}
 	c.uid = num(c.session["user_id"])
@@ -372,6 +382,13 @@ func (c *call) loadSession() {
 	}
 }
 func (c *call) render(m Row) {
+	if c.session == nil && c.r.Method == http.MethodGet {
+		// Issue guest CSRF tokens only on pages that offer a form.
+		switch c.name {
+		case "login", "register", "novel", "chapter", "group", "groupPosts", "store":
+			c.newSession(nil, "web", 1)
+		}
+	}
 	m["csrf"] = c.session["csrf"]
 	m["user"] = c.user
 	m["canSeries"], m["canComments"], m["canTickets"] = c.can("series"), c.can("comments"), c.can("tickets")
