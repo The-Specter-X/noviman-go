@@ -1,6 +1,7 @@
 package noviman
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,12 +12,11 @@ import (
 
 const published = "t.state='published' AND t.published_at<=statement_timestamp()"
 const publicNovel = "n.visibility='active' AND n.published_at<=statement_timestamp()"
-const chaptersOf = " FROM chapters ch JOIN translations t ON t.chapter_id=ch.id WHERE ch.novel_id=n.id AND " + published
 const popularBooks = "SELECT novel_id, count(*) AS score FROM bookmarks WHERE active"
 const readersByNovel = "SELECT ch.novel_id, count(DISTINCT p.user_id) AS score FROM reading_progress p JOIN translations t ON t.id=p.translation_id JOIN chapters ch ON ch.id=t.chapter_id WHERE p.completed_at IS NOT NULL"
 const buyersByNovel = "SELECT ch.novel_id, count(DISTINCT e.user_id) AS score FROM entitlements e JOIN translations t ON t.id=e.translation_id JOIN chapters ch ON ch.id=t.chapter_id"
 const ratingsByNovel = "SELECT novel_id, (sum(score)+140.0)/(count(*)+20) AS score FROM ratings"
-const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,n.format,(SELECT COUNT(DISTINCT ch.id)" + chaptersOf + ") AS chapters,(SELECT MAX(ch.number)" + chaptersOf + ") AS latest_chapter,(SELECT AVG(score)::double precision FROM ratings WHERE novel_id=n.id) AS rating"
+const novelFields = "n.id,n.slug,n.title,n.author,n.synopsis,n.cover,n.status,n.format"
 const novelQuery = "SELECT " + novelFields + " FROM novels n WHERE " + publicNovel
 const variantJoins = " FROM translations t JOIN chapters ch ON t.chapter_id=ch.id JOIN novels n ON n.id=ch.novel_id JOIN translation_groups g ON g.id=t.group_id"
 const variants = variantJoins + " WHERE " + published + " AND " + publicNovel
@@ -25,12 +25,29 @@ const rankedVariants = variantJoins + " LEFT JOIN group_preferences gp ON gp.gro
 var statuses = map[string]string{"ongoing": "در حال انتشار", "completed": "پایان‌یافته", "hiatus": "وقفه در انتشار"}
 var emoji = map[string]string{"like": "👍", "funny": "😂", "love": "❤️", "surprised": "😮", "angry": "😠", "sad": "😢"}
 
+// Reader inputs may mix Persian, Arabic-Indic and Latin digits. Keep
+// identifiers, passwords and other protocol fields strictly unchanged.
+func readerNumber(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= '۰' && r <= '۹':
+			return '0' + (r - '۰')
+		case r >= '٠' && r <= '٩':
+			return '0' + (r - '٠')
+		}
+		return r
+	}, strings.TrimSpace(value))
+}
+
 // Each optional condition adds exactly one positional argument.
 func bind(args *[]any, value any) string {
 	*args = append(*args, value)
 	return "$" + strconv.Itoa(len(*args))
 }
-func (c *call) addGenres(ns []Row) {
+
+// Only compute statistics for the visible page. Several translators may
+// publish the same chapter, which must count exactly once.
+func (c *call) enrichNovels(ns []Row) {
 	if len(ns) == 0 {
 		return
 	}
@@ -42,9 +59,24 @@ func (c *call) addGenres(ns []Row) {
 		byID[id] = n
 		ids = append(ids, id)
 	}
-	for _, v := range c.rows("SELECT gn.novel_id,g.name FROM genre_novel gn JOIN genres g ON g.id=gn.genre_id WHERE gn.novel_id = ANY($1) ORDER BY g.name", ids) {
-		n := byID[num(v["novel_id"])]
-		n["genres"] = append(n["genres"].([]string), str(v["name"]))
+	for _, r := range c.rows(`
+		SELECT wanted.id, stats.chapters, stats.latest_chapter,
+			(SELECT avg(score)::double precision FROM ratings WHERE novel_id=wanted.id) AS rating,
+			(SELECT json_agg(g.name ORDER BY g.name) FROM genre_novel gn JOIN genres g ON g.id=gn.genre_id
+				WHERE gn.novel_id=wanted.id) AS genres
+		FROM unnest($1::bigint[]) AS wanted(id)
+		CROSS JOIN LATERAL (
+			SELECT count(*) AS chapters, max(ch.number) AS latest_chapter
+			FROM chapters ch WHERE ch.novel_id=wanted.id AND EXISTS
+				(SELECT 1 FROM translations t WHERE t.chapter_id=ch.id AND `+published+`)
+		) AS stats`, ids) {
+		n := byID[num(r["id"])]
+		n["chapters"], n["latest_chapter"], n["rating"] = r["chapters"], r["latest_chapter"], r["rating"]
+		if data := r["genres"]; data != nil {
+			var names []string
+			check(json.Unmarshal([]byte(str(data)), &names))
+			n["genres"] = names
+		}
 	}
 }
 
@@ -55,7 +87,7 @@ func scoredNovels(aggregate string) string {
 }
 func (c *call) novelPage(query string, args []any, size int) Row {
 	p := c.page(query, args, size)
-	c.addGenres(p["data"].([]Row))
+	c.enrichNovels(p["data"].([]Row))
 	return p
 }
 func catalog(c *call) any {
@@ -76,15 +108,16 @@ func catalog(c *call) any {
 		filter.WriteString(" AND n.status=" + bind(&args, state))
 	}
 	if q.Get("group") != "" || q.Get("min") != "" {
-		filter.WriteString(" AND (SELECT COUNT(DISTINCT ch.id)" + chaptersOf)
+		// Stop once the requested number of distinct chapters exists.
+		filter.WriteString(" AND EXISTS (SELECT 1 FROM chapters ch WHERE ch.novel_id=n.id AND EXISTS (SELECT 1 FROM translations t WHERE t.chapter_id=ch.id AND " + published)
 		if v := q.Get("group"); v != "" {
 			filter.WriteString(" AND t.group_id=" + bind(&args, integer(v, "group", 1, 1<<60)))
 		}
 		minimum := int64(1)
 		if v := q.Get("min"); v != "" {
-			minimum = integer(v, "min", 1, 100000)
+			minimum = integer(readerNumber(v), "min", 1, 100000)
 		}
-		filter.WriteString(")>=" + bind(&args, minimum))
+		filter.WriteString(") OFFSET " + bind(&args, minimum-1) + ")")
 	}
 	if q.Get("hide") == "1" && c.uid != 0 {
 		filter.WriteString(" AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE user_id=" + bind(&args, c.uid) + " AND novel_id=n.id AND active)")
@@ -135,7 +168,7 @@ func filters(c *call) any {
 }
 func detail(c *call) any {
 	n := c.one(novelQuery+" AND n.id=$1", c.id())
-	c.addGenres([]Row{n})
+	c.enrichNovels([]Row{n})
 	return n
 }
 func group(c *call) any {
@@ -172,7 +205,7 @@ func releasePage(c *call, onlyOwned bool) Row {
 	}
 	if len(ids) > 0 {
 		ns := c.rows(novelQuery+" AND n.id = ANY($1)", ids)
-		c.addGenres(ns)
+		c.enrichNovels(ns)
 		for _, n := range ns {
 			byID[num(n["id"])] = n
 		}
@@ -195,6 +228,9 @@ func chapters(c *call) any {
 	}
 	for _, k := range []string{"number", "translation", "after", "before"} {
 		if v := q.Get(k); v != "" {
+			if k == "number" {
+				v = readerNumber(v)
+			}
 			n := integer(v, k, 0, 1<<60)
 			param := bind(&args, n)
 			switch k {
@@ -213,7 +249,7 @@ func chapters(c *call) any {
 			}
 		}
 	}
-	sql := "SELECT DISTINCT ch.id,ch.number FROM chapters ch JOIN translations t ON t.chapter_id=ch.id WHERE ch.novel_id=$1 AND " + published + selector + " ORDER BY ch.number " + sort
+	sql := "SELECT ch.id,ch.number FROM chapters ch WHERE ch.novel_id=$1 AND EXISTS (SELECT 1 FROM translations t WHERE t.chapter_id=ch.id AND " + published + selector + ") ORDER BY ch.number " + sort
 	size := 40
 	if !c.api {
 		size = 100
@@ -237,7 +273,22 @@ func (c *call) variantList(chs []Row, sort string) []Row {
 	for _, ch := range chs {
 		ids = append(ids, num(ch["id"]))
 	}
-	sql := "SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS \"group\",t.group_id,t.title,t.coin_price AS price,EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=$1) AS owned,EXISTS(SELECT 1 FROM reading_progress rp WHERE rp.translation_id=t.id AND rp.user_id=$1 AND (rp.opened_at IS NOT NULL OR rp.completed_at IS NOT NULL)) AS was_opened" + rankedVariants + " AND ch.id = ANY($2) ORDER BY ch.number " + sort + "," + preferenceOrder + groupOrder
+	// Count followers once per group in this page, regardless of how
+	// many of the requested chapters the group translated.
+	sql := `WITH visible AS MATERIALIZED (
+		SELECT t.id,ch.id AS chapter_id,ch.number,g.name AS "group",t.group_id,
+			t.title,t.coin_price AS price,gp.position,
+			EXISTS(SELECT 1 FROM entitlements e WHERE e.translation_id=t.id AND e.user_id=$1) AS owned,
+			EXISTS(SELECT 1 FROM reading_progress rp WHERE rp.translation_id=t.id AND rp.user_id=$1
+				AND (rp.opened_at IS NOT NULL OR rp.completed_at IS NOT NULL)) AS was_opened` +
+		rankedVariants + ` AND ch.id = ANY($2)
+	), popularity AS MATERIALIZED (
+		SELECT team.group_id, (SELECT count(*) FROM follows f WHERE f.group_id=team.group_id) AS followers
+		FROM (SELECT DISTINCT group_id FROM visible) team
+	)
+	SELECT v.id,v.chapter_id,v.number,v."group",v.group_id,v.title,v.price,v.owned,v.was_opened
+	FROM visible v JOIN popularity p USING(group_id)
+	ORDER BY v.number ` + sort + `, v.position NULLS LAST,p.followers DESC,v."group",v.group_id`
 	rows := c.rows(sql, c.uid, ids)
 	for _, r := range rows {
 		r["owned"] = flag(r["owned"])

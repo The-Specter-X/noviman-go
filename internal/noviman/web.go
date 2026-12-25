@@ -143,7 +143,7 @@ func preference(c *call) any {
 func webDetail(c *call) any {
 	n := c.one(novelQuery+" AND n.slug=$1", c.r.PathValue("slug"))
 	c.r.SetPathValue("id", str(n["id"]))
-	c.addGenres([]Row{n})
+	c.enrichNovels([]Row{n})
 	p := chapters(c).(Row)
 	p["novel"] = n
 	p["preferred"] = c.preferred(n)
@@ -163,7 +163,7 @@ func webDetail(c *call) any {
 }
 func jump(c *call) any {
 	n := c.webNovel()
-	number := integer(c.r.URL.Query().Get("number"), "number", 1, 100000)
+	number := integer(readerNumber(c.r.URL.Query().Get("number")), "number", 1, 100000)
 	ch := c.one("SELECT ch.id"+variants+" AND n.id=$1 AND ch.number=$2 LIMIT 1", n["id"], number)
 	return redirect(chapterURL(n, ch["id"], nullable(c.preferred(n))))
 }

@@ -1,6 +1,12 @@
 # PostgreSQL on Debian 13
 
-This pre-release starts with one PostgreSQL schema. Use a fresh database. The migration command refuses an unrelated schema history and does not erase any database. Test accounts, sessions and passwords from previous previews are not carried forward. Keep an existing test database separate until the replacement has been validated.
+For a new installation use an empty database. Existing installations with the matching 001_core migration upgrade in place. The command refuses unrelated schema histories.
+
+## Upgrade from 001_core
+
+Verify the backup, stop writers and run the owner commands below with the new binary. Allow a maintenance window for a users table rewrite and the creation of two indexes. Reapply the runtime grants and restart the service before distributing Android 0.5.0. No reseed or reset is needed. A second migration run is safe.
+
+The database generates a persistent UUID for each account. It is an identifier, never a credential. Only the authenticated account and login responses include it. Preserve it in backups. An older reader with a valid saved session can verify its ownership with the upgraded service when updating to 0.5.0.
 
 ## Install
 
@@ -41,7 +47,7 @@ Generate `NOVIMAN_MFA_KEY` once with `openssl rand -hex 32`. Put the value in a 
 1. Verify the service starts with runtime credentials. Register a reader, log in with the username and email, and save progress.
 2. Enroll a staff candidate using the account page. Confirm the person's identity independently. Run `./noviman make-admin USERNAME` as the database owner to bootstrap an administrator. A fresh code is required on the next sign-in.
 3. Check that the selected administrator can manage roles but a regular reader cannot. Check a locked and an owned translation, a comic, resume position and wallet balances.
-4. Before switching a domain to a fresh test database that can reuse account IDs, clear the old preview app's local data on test devices to prevent stale bookmarks or progress carrying over.
+4. Before moving a test domain to a freshly seeded database, upgrade test devices to at least 0.5.0 or clear storage on older previews. Numeric IDs can be reused after a reset.
 
 ## Routine releases and recovery
 

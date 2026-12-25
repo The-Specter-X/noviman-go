@@ -1,6 +1,7 @@
 package noviman
 
 import (
+	"net/http"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -63,7 +64,7 @@ func (c *call) recordLogin(uid any, success bool) {
 func (c *call) sessionFor(u Row) any {
 	c.recordLogin(u["id"], true)
 	if c.api {
-		return Row{"id": u["id"], "username": u["username"], "token": c.newSession(u["id"], "device", 30)}
+		return Row{"id": u["id"], "account_key": u["account_key"], "username": u["username"], "token": c.newSession(u["id"], "device", 30)}
 	}
 	old := c.one("DELETE FROM sessions WHERE digest=$1 RETURNING bookmark,bookmark_until>now() AS fresh", c.session["digest"])
 	days := 30
@@ -88,7 +89,7 @@ func (c *call) sessionFor(u Row) any {
 func login(c *call) any {
 	name := strings.ToLower(c.text("login", 254, true))
 	p := c.text("password", 128, true)
-	u := c.find("SELECT id,username,password FROM users WHERE lower(username)=$1 OR lower(email)=$2", name, name)
+	u := c.find("SELECT id,account_key::text AS account_key,username,password FROM users WHERE lower(username)=$1 OR lower(email)=$2", name, name)
 	hash := str(u["password"])
 	valid := matches(hash, p)
 	if u != nil && !valid {
@@ -122,9 +123,13 @@ func login(c *call) any {
 func logout(c *call) any {
 	c.exec("DELETE FROM sessions WHERE digest=$1", c.session["digest"])
 	if !c.api {
+		c.expireBrowserSession()
 		return redirect("/")
 	}
 	return nil
+}
+func (c *call) expireBrowserSession() {
+	http.SetCookie(c.w, &http.Cookie{Name: "noviman_session", Path: "/", HttpOnly: true, Secure: c.s.Config.Production || c.r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 func register(c *call) any {
 	raw, ok := c.form["username"].(string)
@@ -147,26 +152,34 @@ func register(c *call) any {
 	return out
 }
 func account(c *call) any {
-	return Row{"id": c.uid, "username": c.user["username"], "email": c.user["email"], "phone": c.user["phone"], "balance": c.balance()}
+	return Row{"id": c.uid, "account_key": c.user["account_key"], "username": c.user["username"], "email": c.user["email"], "phone": c.user["phone"], "balance": c.balance()}
 }
 func (c *call) replacePassword(uid int64, hash string) {
 	c.exec("UPDATE users SET password=$1,updated_at=$2 WHERE id=$3", hash, now(), uid)
 	c.exec("DELETE FROM sessions WHERE user_id=$1", uid)
 }
 func updateAccount(c *call) any {
-	action := c.choice("action", "phone", "password", "email")
+	action := c.choice("action", "phone", "password", "email", "revoke_others")
 	p := c.text("current_password", 128, true)
+	// Avoid holding a row lock or a pooled connection during Argon2.
+	hash := str(c.one("SELECT password FROM users WHERE id=$1", c.uid)["password"])
+	require(matches(hash, p), 403, "رمز فعلی نادرست است")
+	var replacement string
+	if action == "password" {
+		replacement = c.newPassword()
+	}
 	c.atomic(func() {
-		c.lockUser(c.uid)
-		u := c.one("SELECT password FROM users WHERE id=$1", c.uid)
-		require(matches(str(u["password"]), p), 403, "رمز فعلی نادرست است")
+		u := c.one("SELECT password FROM users WHERE id=$1 FOR UPDATE", c.uid)
+		require(u["password"] == hash && c.find("SELECT 1 FROM sessions WHERE digest=$1 AND user_id=$2 AND expires>now()", c.session["digest"], c.uid) != nil, 401, "دوباره وارد شوید")
 		switch action {
 		case "phone":
 			_, ok := c.form["phone"]
 			require(ok, 422, "phone")
 			c.exec("UPDATE users SET phone=$1 WHERE id=$2", c.phone(), c.uid)
 		case "password":
-			c.replacePassword(c.uid, c.newPassword())
+			c.replacePassword(c.uid, replacement)
+		case "revoke_others":
+			c.exec("DELETE FROM sessions WHERE user_id=$1 AND digest<>$2", c.uid, c.session["digest"])
 		case "email":
 			email := c.email()
 			require(email != c.user["email"], 422, "ایمیل جدید با نشانی فعلی یکسان است")
@@ -174,5 +187,14 @@ func updateAccount(c *call) any {
 			c.exec("UPDATE users SET email=$1,updated_at=now() WHERE id=$2", email, c.uid)
 		}
 	})
+	if !c.api {
+		if action == "password" {
+			c.expireBrowserSession()
+			return redirect("/login")
+		}
+		if action == "revoke_others" {
+			return redirect("/account?revoked=1")
+		}
+	}
 	return nil
 }

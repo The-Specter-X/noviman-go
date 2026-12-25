@@ -31,7 +31,7 @@ All three local accounts use `Noviman-demo-2026!`. The demo seeder refuses popul
 
 ## PostgreSQL and website staff
 
-Start with a fresh PostgreSQL database for this pre-release. Run `./noviman migrate` as its owner, apply the [runtime grants](deploy/postgresql/runtime.sql) and start the service with a limited login. The [database guide](docs/postgresql.md) covers setup, checks and backups. The service refuses a mismatched schema.
+For a new install use an empty PostgreSQL database. For an existing 001_core installation, back up and stop services before applying migration 002 in place. Upgrade Go before distributing the new Android reader. Run `./noviman migrate` as its owner, apply the [runtime grants](deploy/postgresql/runtime.sql) and start the service with a limited login. The [database guide](docs/postgresql.md) covers setup, checks and backups. The service refuses a mismatched schema.
 
 Usernames use 3–30 ASCII letters, digits or underscores and are stored lowercase. Every password requires 10–128 visible ASCII characters with uppercase and lowercase letters, a digit and punctuation. This applies to every role, including administrators, at creation, change and sign-in. Passwords use Argon2id with a random 16-byte salt, 32 MiB memory, three passes, one lane and a 32-byte result. The process permits two concurrent derivations. Independently generated session tokens have SHA-256 digests in PostgreSQL.
 
